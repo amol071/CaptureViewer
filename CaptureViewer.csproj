@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -7,9 +8,62 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>CaptureViewer</RootNamespace>
+    <AssemblyName>CaptureViewer</AssemblyName>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+
+    <!-- App details (shown in About, file properties and the installer) -->
+    <Version>1.1.0</Version>
+    <Product>Capture Viewer</Product>
+    <AssemblyTitle>Capture Viewer</AssemblyTitle>
+    <Description>Low-latency capture card viewer for Windows</Description>
+    <Authors>Amol Vyavaharkar</Authors>
+    <Company>Amol Vyavaharkar</Company>
+    <Copyright>Copyright (c) 2026 Amol Vyavaharkar</Copyright>
+    <RepositoryUrl>https://github.com/amol071/CaptureViewer</RepositoryUrl>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="DirectShowLib.Standard" Version="2.1.0" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\app.ico" LogicalName="app.ico" />
+    <EmbeddedResource Include="Assets\logo.png" LogicalName="logo.png" />
+  </ItemGroup>
+
+  <!-- Stamps git commit, branch and build date into the assembly for the About window.
+       Falls back to "unknown" when git is not installed or the folder is not a repository. -->
+  <Target Name="AddBuildMetadata" BeforeTargets="GetAssemblyAttributes">
+    <Exec Command="git rev-parse --short HEAD 2&gt;nul" ConsoleToMSBuild="true" IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitCommit" />
+      <Output TaskParameter="ExitCode" PropertyName="GitCommitExit" />
+    </Exec>
+    <Exec Command="git rev-parse --abbrev-ref HEAD 2&gt;nul" ConsoleToMSBuild="true" IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitBranch" />
+      <Output TaskParameter="ExitCode" PropertyName="GitBranchExit" />
+    </Exec>
+    <PropertyGroup>
+      <GitCommit Condition="'$(GitCommitExit)' != '0'">unknown</GitCommit>
+      <GitBranch Condition="'$(GitBranchExit)' != '0'">unknown</GitBranch>
+      <BuildDate>$([System.DateTime]::Now.ToString("yyyy-MM-dd HH:mm"))</BuildDate>
+    </PropertyGroup>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>GitCommit</_Parameter1>
+        <_Parameter2>$(GitCommit)</_Parameter2>
+      </AssemblyAttribute>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>GitBranch</_Parameter1>
+        <_Parameter2>$(GitBranch)</_Parameter2>
+      </AssemblyAttribute>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>BuildDate</_Parameter1>
+        <_Parameter2>$(BuildDate)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+
 </Project>

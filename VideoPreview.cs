@@ -72,7 +72,7 @@ public sealed class VideoPreview : IDisposable
         return result;
     }
 
-    public void Start(DsDevice device, VideoFormat? format, Control host)
+    public void Start(DsDevice device, VideoFormat? format, Control host, bool keepAspectRatio = true)
     {
         Stop();
         graph = (IFilterGraph2)new FilterGraph();
@@ -90,7 +90,7 @@ public sealed class VideoPreview : IDisposable
             // Render the capture pin directly (no Smart Tee / preview pin, which adds latency on some cards).
             Check(builder.RenderStream(PinCategory.Capture, MediaType.Video, source, null, renderer), "Connect video");
 
-            (renderer as IVMRAspectRatioControl9)?.SetAspectRatioMode(VMRAspectRatioMode.LetterBox);
+            (renderer as IVMRAspectRatioControl9)?.SetAspectRatioMode(keepAspectRatio ? VMRAspectRatioMode.LetterBox : VMRAspectRatioMode.None);
 
             // Key for low latency: no reference clock -> renderer presents each frame immediately.
             Check(((IMediaFilter)graph).SetSyncSource(null), "SetSyncSource");
@@ -119,6 +119,13 @@ public sealed class VideoPreview : IDisposable
     {
         if (graph is IVideoWindow w)
             w.SetWindowPosition(0, 0, Math.Max(1, size.Width), Math.Max(1, size.Height));
+    }
+
+    /// <summary>Hides or shows the mouse pointer while it is over the video.</summary>
+    public void HideCursor(bool hide)
+    {
+        if (graph is IVideoWindow w)
+            try { w.HideCursor(hide ? OABool.True : OABool.False); } catch { }
     }
 
     public void Stop()

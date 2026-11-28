@@ -11,8 +11,8 @@ namespace CaptureViewer;
 /// </summary>
 public sealed class AudioPassthrough : IDisposable
 {
-    const int CaptureBufferMs = 10;  // WASAPI capture buffer
-    const int OutputLatencyMs = 20;  // WASAPI render buffer (shared mode)
+    public const int DefaultCaptureBufferMs = 10;  // WASAPI capture buffer
+    public const int DefaultOutputLatencyMs = 20;  // WASAPI render buffer (shared mode)
     const int MaxSlackMs = 40;       // allowed drift before correcting
 
     static readonly Guid FloatSubFormat = new("00000003-0000-0010-8000-00aa00389b71");
@@ -57,12 +57,13 @@ public sealed class AudioPassthrough : IDisposable
         catch { return null; }
     }
 
-    public void Start(MMDevice input, MMDevice outputDevice, int delay, float volume)
+    public void Start(MMDevice input, MMDevice outputDevice, int delay, float volume,
+                      int captureBufferMs = DefaultCaptureBufferMs, int outputLatencyMs = DefaultOutputLatencyMs)
     {
         Stop();
         try
         {
-            capture = new WasapiCapture(input, true, CaptureBufferMs);
+            capture = new WasapiCapture(input, true, captureBufferMs);
 
             // Normalise WAVE_FORMAT_EXTENSIBLE to a plain format (same byte layout) so NAudio converts it correctly.
             var cf = capture.WaveFormat;
@@ -89,7 +90,7 @@ public sealed class AudioPassthrough : IDisposable
 
             volumeProvider = new VolumeSampleProvider(buffer.ToSampleProvider()) { Volume = volume };
 
-            output = new WasapiOut(outputDevice, AudioClientShareMode.Shared, true, OutputLatencyMs);
+            output = new WasapiOut(outputDevice, AudioClientShareMode.Shared, true, outputLatencyMs);
             output.Init(volumeProvider.ToWaveProvider());
 
             capture.DataAvailable += OnDataAvailable;

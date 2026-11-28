@@ -6,6 +6,17 @@ internal static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+
+        var settings = AppSettings.Load();
+
+        SplashForm? splash = null;
+        if (settings.ShowSplash)
+        {
+            splash = new SplashForm();
+            splash.Show();
+            splash.Refresh();
+        }
+
+        Application.Run(new MainForm(settings, splash));
     }
 }

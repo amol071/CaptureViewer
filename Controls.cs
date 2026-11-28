@@ -250,67 +250,6 @@ internal sealed class Slider : Control
     protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
 }
 
-/// <summary>Status pill: coloured dot, bold state text, dim detail text.</summary>
-internal sealed class StatusPill : Control
-{
-    readonly Font bold = Theme.UiBold(9.5f);
-    readonly Font regular = Theme.Ui(9.5f);
-    string text = "Idle", detail = "";
-    Color dot = Theme.TextDim;
-
-    public StatusPill()
-    {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        SetStyle(ControlStyles.Selectable, false);
-        Margin = new Padding(Theme.S(3));
-        Height = Theme.S(38);
-        Fit();
-    }
-
-    public void Set(string text, string detail, Color dot)
-    {
-        this.text = text; this.detail = detail; this.dot = dot;
-        Fit();
-        Invalidate();
-    }
-
-    void Fit()
-    {
-        int w = Theme.S(14 + 8 + 8 + 14) + TextRenderer.MeasureText(text, bold).Width;
-        if (detail.Length > 0) w += Theme.S(8) + TextRenderer.MeasureText(detail, regular).Width;
-        Width = w;
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? Theme.Surface);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-
-        using (var b = new SolidBrush(Theme.SurfaceRaised))
-        using (var p = Theme.RoundRect(new RectangleF(0, 0, Width - 1, Height - 1), Height / 2f)) g.FillPath(b, p);
-
-        float d = Theme.S(8);
-        using (var b = new SolidBrush(dot)) g.FillEllipse(b, Theme.S(14), (Height - d) / 2f, d, d);
-
-        const TextFormatFlags f = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding;
-        int x = Theme.S(14 + 8 + 8);
-        TextRenderer.DrawText(g, text, bold, new Rectangle(x, 0, Width - x, Height), Theme.Text, f);
-        if (detail.Length > 0)
-        {
-            x += TextRenderer.MeasureText(text, bold).Width + Theme.S(8);
-            TextRenderer.DrawText(g, detail, regular, new Rectangle(x, 0, Width - x, Height), Theme.TextDim, f);
-        }
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) { bold.Dispose(); regular.Dispose(); }
-        base.Dispose(disposing);
-    }
-}
-
 /// <summary>Dark owner-drawn dropdown.</summary>
 internal sealed class DarkCombo : ComboBox
 {
@@ -419,6 +358,213 @@ internal sealed class VideoSurface : Panel
     protected override void Dispose(bool disposing)
     {
         if (disposing) { iconFont.Dispose(); titleFont.Dispose(); bodyFont.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>On/off switch.</summary>
+internal sealed class ToggleSwitch : Control
+{
+    bool on, hover;
+
+    public ToggleSwitch()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        Size = new Size(Theme.S(44), Theme.S(24));
+        Cursor = Cursors.Hand;
+    }
+
+    public event EventHandler? CheckedChanged;
+
+    public bool Checked
+    {
+        get => on;
+        set
+        {
+            if (on == value) return;
+            on = value;
+            Invalidate();
+            CheckedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        Checked = !Checked;
+        base.OnClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Background);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Color track = on ? (hover ? Theme.AccentHover : Theme.Accent) : (hover ? Theme.Pressed : Theme.Hover);
+        using (var b = new SolidBrush(track))
+        using (var p = Theme.RoundRect(new RectangleF(0, 0, Width - 1, Height - 1), (Height - 1) / 2f))
+            g.FillPath(b, p);
+
+        int pad = Theme.S(3);
+        int d = Height - pad * 2;
+        int x = on ? Width - d - pad : pad;
+        using var kb = new SolidBrush(on ? Color.White : Color.FromArgb(205, 205, 214));
+        g.FillEllipse(kb, x, pad, d, d);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+}
+
+/// <summary>[-] value [+] number input.</summary>
+internal sealed class NumberStepper : Control
+{
+    readonly Font iconFont = Theme.Icons(10f);
+    readonly Font valueFont = Theme.UiBold(10f);
+    int value;
+    int hoverPart; // -1 minus, 1 plus, 0 none
+
+    public NumberStepper()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        Size = new Size(Theme.S(150), Theme.S(34));
+    }
+
+    public event EventHandler? ValueChanged;
+    public int Minimum { get; set; }
+    public int Maximum { get; set; } = 500;
+    public int Step { get; set; } = 10;
+    public string Suffix { get; set; } = " ms";
+
+    public int Value
+    {
+        get => value;
+        set
+        {
+            int v = Math.Clamp(value, Minimum, Maximum);
+            if (v == this.value) return;
+            this.value = v;
+            Invalidate();
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    Rectangle MinusRect => new(0, 0, Height, Height);
+    Rectangle PlusRect => new(Width - Height, 0, Height, Height);
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Background);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        using (var b = new SolidBrush(Theme.SurfaceRaised))
+        using (var p = Theme.RoundRect(new RectangleF(0, 0, Width - 1, Height - 1), (Height - 1) / 2f))
+            g.FillPath(b, p);
+
+        if (hoverPart != 0)
+        {
+            var r = hoverPart < 0 ? MinusRect : PlusRect;
+            using var hb = new SolidBrush(Theme.Hover);
+            g.FillEllipse(hb, Rectangle.Inflate(r, -Theme.S(3), -Theme.S(3)));
+        }
+
+        const TextFormatFlags c = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
+        TextRenderer.DrawText(g, Glyphs.Minus, iconFont, MinusRect, Theme.Text, c);
+        TextRenderer.DrawText(g, Glyphs.Plus, iconFont, PlusRect, Theme.Text, c);
+        TextRenderer.DrawText(g, value + Suffix, valueFont, new Rectangle(Height, 0, Width - Height * 2, Height), Theme.Text, c);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int part = MinusRect.Contains(e.Location) ? -1 : PlusRect.Contains(e.Location) ? 1 : 0;
+        if (part != hoverPart) { hoverPart = part; Cursor = part == 0 ? Cursors.Default : Cursors.Hand; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e) { hoverPart = 0; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (MinusRect.Contains(e.Location)) Value -= Step;
+            else if (PlusRect.Contains(e.Location)) Value += Step;
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        Value += Math.Sign(e.Delta) * Step;
+        base.OnMouseWheel(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { iconFont.Dispose(); valueFont.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>Navigation entry for the settings window.</summary>
+internal sealed class NavItem : Control
+{
+    readonly Font iconFont = Theme.Icons(12f);
+    readonly string glyph;
+    bool hover, selected;
+
+    public NavItem(string glyph, string text)
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        this.glyph = glyph;
+        Text = text;
+        Font = Theme.Ui(10f);
+        Height = Theme.S(40);
+        Cursor = Cursors.Hand;
+    }
+
+    public bool Selected { get => selected; set { selected = value; Invalidate(); } }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Surface);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        if (selected || hover)
+        {
+            using var b = new SolidBrush(selected ? Theme.SurfaceRaised : Color.FromArgb(120, Theme.Hover));
+            using var p = Theme.RoundRect(new RectangleF(0, 0, Width - 1, Height - 1), Theme.S(8));
+            g.FillPath(b, p);
+        }
+        if (selected)
+        {
+            using var ab = new SolidBrush(Theme.Accent);
+            using var p = Theme.RoundRect(new RectangleF(0, Theme.S(10), Theme.S(3), Height - Theme.S(20)), Theme.S(2));
+            g.FillPath(ab, p);
+        }
+
+        var fg = selected ? Theme.Text : Theme.TextDim;
+        TextRenderer.DrawText(g, glyph, iconFont, new Rectangle(Theme.S(12), 0, Theme.S(24), Height), selected ? Theme.AccentHover : fg,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(Theme.S(46), 0, Width - Theme.S(50), Height), fg,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) iconFont.Dispose();
         base.Dispose(disposing);
     }
 }

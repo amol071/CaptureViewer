@@ -1,114 +1,80 @@
-using System.Text.Json;
-using NAudio.CoreAudioApi;
-using DsDevice = DirectShowLib.DsDevice;
-
 namespace CaptureViewer;
 
-public sealed class MainForm : Form
+internal sealed class MainForm : Form
 {
     readonly VideoSurface videoPanel = new() { Dock = DockStyle.Fill };
-    readonly ControlBar bar = new();
-    readonly SettingsFlyout flyout = new();
-    readonly ToolTip tips = new() { ShowAlways = true, OwnerDraw = true, InitialDelay = 400 };
-    readonly System.Windows.Forms.Timer hideTimer = new() { Interval = 2500 };
+    readonly BarSurface bar = new() { Visible = false };
+    readonly System.Windows.Forms.Timer pollTimer = new() { Interval = 60 };
     readonly System.Windows.Forms.Timer meterTimer = new() { Interval = 40 };
 
     readonly VideoPreview video = new();
     readonly AudioPassthrough audio = new();
-    readonly AppSettings settings = AppSettings.Load();
+    readonly DeviceCatalog catalog = new();
+    AppSettings settings;
+    SplashForm? splash;
 
-    List<DsDevice> videoDevices = new();
-    List<MMDevice> audioInputs = new(), audioOutputs = new();
-
-    bool running, fullscreen, muted, loading;
-    int delayMs;
+    bool running, fullscreen, cursorHidden;
     string? lastError;
     VideoFormat? activeFormat;
+    string? activeVideo, activeAudioIn, activeAudioOut;
     FormWindowState prevState;
-    DateTime lastClick, flyoutClosedAt;
+    Rectangle normalBounds;
+    DateTime lastClick, lastInZone, lastMove = DateTime.Now;
     Point lastMouse;
     float meterLevel;
 
-    public MainForm()
+    BarSurface Ui => bar;
+
+    public MainForm(AppSettings settings, SplashForm? splash)
     {
-        Text = "Capture Viewer";
-        ClientSize = new Size(Theme.S(1280), Theme.S(720));
-        MinimumSize = new Size(Theme.S(820), Theme.S(480));
+        this.settings = settings;
+        this.splash = splash;
+
+        Text = AppInfo.Name;
+        Icon = AppInfo.LoadIcon();
         BackColor = Theme.Background;
         Font = Theme.Ui(9.5f);
-        StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(videoPanel);
+        Controls.Add(bar);   // child of the window, drawn above the video
+        bar.BringToFront();
 
-        // Control bar
-        bar.Play.Click += (_, _) => { if (running) StopPreview(); else StartPreview(); };
-        bar.Mute.Click += (_, _) => { muted = !muted; ApplyVolume(); };
-        bar.Volume.ValueChanged += (_, _) => { if (muted && bar.Volume.Value > 0) muted = false; ApplyVolume(); };
-        bar.DelayMinus.Click += (_, _) => SetDelay(delayMs - 10);
-        bar.DelayPlus.Click += (_, _) => SetDelay(delayMs + 10);
-        bar.Settings.Click += (_, _) => ToggleFlyout();
-        bar.FullScreen.Click += (_, _) => ToggleFullscreen();
+        ApplyInitialBounds();
+        TopMost = settings.AlwaysOnTop;
 
-        // Settings flyout: changing anything while live restarts the preview with the new choice
-        flyout.Video.SelectedIndexChanged += (_, _) => { if (loading) return; LoadFormats(); RestartIfRunning(); };
-        flyout.Format.SelectedIndexChanged += (_, _) => { if (!loading) RestartIfRunning(); };
-        flyout.AudioIn.SelectedIndexChanged += (_, _) => { if (!loading) RestartIfRunning(); };
-        flyout.AudioOut.SelectedIndexChanged += (_, _) => { if (!loading) RestartIfRunning(); };
-        flyout.RefreshButton.Click += (_, _) => { bool was = running; LoadDevices(); if (was) StartPreview(); };
-        flyout.VisibleChanged += (_, _) =>
-        {
-            bar.Settings.Active = flyout.Visible;
-            if (!flyout.Visible) { flyoutClosedAt = DateTime.Now; RestartHideTimer(); }
-        };
+        // Bar
+        Ui.Volume = settings.Volume;
+        Ui.Muted = settings.Muted;
+        Ui.DelayMs = Math.Clamp(settings.DelayMs, 0, 500);
+        Ui.Pinned = settings.AlwaysOnTop;
+
+        Ui.PlayClicked += (_, _) => TogglePreview();
+        Ui.MuteClicked += (_, _) => ToggleMute();
+        Ui.VolumeChanged += (_, _) => SetVolume(Ui.Volume);
+        Ui.DelayMinusClicked += (_, _) => SetDelay(settings.DelayMs - 10);
+        Ui.DelayPlusClicked += (_, _) => SetDelay(settings.DelayMs + 10);
+        Ui.PinClicked += (_, _) => SetAlwaysOnTop(!settings.AlwaysOnTop);
+        Ui.SettingsClicked += (_, _) => OpenSettings();
+        Ui.InfoClicked += (_, _) => ShowAbout(this);
+        Ui.FullScreenClicked += (_, _) => ToggleFullscreen();
+        bar.LayoutChanged += (_, _) => FitBar();
 
         // Video surface
         videoPanel.Resize += (_, _) => video.Resize(videoPanel.ClientSize);
-        videoPanel.MouseMove += (_, _) => OnUserActivity();
         videoPanel.MouseDown += OnVideoMouseDown;
 
-        // Auto-hide and meter
-        hideTimer.Tick += (_, _) => TryHideBar();
+        pollTimer.Tick += (_, _) => PollCursor();
         meterTimer.Tick += (_, _) =>
         {
             meterLevel = Math.Max(audio.TakePeak(), meterLevel * 0.82f);
-            bar.Volume.Level = running ? meterLevel : 0f;
+            Ui.Level = running && !settings.Muted ? meterLevel : 0f;
         };
 
-        // Tooltips
-        tips.Draw += DrawTooltip;
-        tips.SetToolTip(bar.Mute, "Mute (M)");
-        tips.SetToolTip(bar.Volume, "Volume (Up / Down)");
-        tips.SetToolTip(bar.DelayMinus, "Audio delay -10 ms");
-        tips.SetToolTip(bar.DelayPlus, "Audio delay +10 ms");
-        tips.SetToolTip(bar.DelayValue, "Delays audio to match the video. Usually 30-60 ms.");
-        tips.SetToolTip(bar.Settings, "Devices and format");
-        tips.SetToolTip(bar.FullScreen, "Fullscreen (F)");
-
-        // Restore saved settings
-        delayMs = Math.Clamp(settings.DelayMs, 0, 500);
-        bar.Volume.Value = Math.Clamp(settings.Volume, 0, 100);
-        muted = settings.Muted; // after Volume, whose change handler clears mute
-        UpdateDelayLabel();
-        UpdateMuteGlyph();
-
-        Load += (_, _) =>
-        {
-            bar.Owner = this;
-            flyout.Owner = this;
-            LoadDevices();
-            UpdateUiState();
-            meterTimer.Start();
-            if (settings.AutoStart && flyout.Video.SelectedIndex >= 0) StartPreview();
-        };
-        Move += (_, _) => PositionPanels();
-        Resize += (_, _) => PositionPanels();
-        FormClosing += (_, _) =>
-        {
-            SaveSettings();
-            hideTimer.Stop();
-            meterTimer.Stop();
-            audio.Stop();
-            video.Stop();
-        };
+        Load += OnLoad;
+        Shown += OnShown;
+        Move += (_, _) => OnBoundsChanged();
+        Resize += (_, _) => OnBoundsChanged();
+        DpiChanged += (_, _) => Ui.UiScale = DeviceDpi / 96f;
+        FormClosing += OnClosing;
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -118,79 +84,133 @@ public sealed class MainForm : Form
         Native.CaptionColor(Handle, Theme.Background);
     }
 
-    // ---------------- Devices ----------------
+    // ---------------- Startup / shutdown ----------------
 
-    void LoadDevices()
+    /// <summary>Restores the last window position, or sizes a 16:9 window to ~72% of the current screen.</summary>
+    void ApplyInitialBounds()
+    {
+        StartPosition = FormStartPosition.Manual;
+
+        Rectangle? saved = settings.WindowX is int x && settings.WindowY is int y &&
+                           settings.WindowWidth is int w && settings.WindowHeight is int h
+            ? new Rectangle(x, y, w, h) : null;
+
+        if (saved is Rectangle r && r.Width >= 320 && r.Height >= 200 &&
+            Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(r)))
+        {
+            Bounds = r;
+        }
+        else
+        {
+            var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int cw = (int)(wa.Width * 0.72), ch = cw * 9 / 16;
+            if (ch > wa.Height * 0.8) { ch = (int)(wa.Height * 0.8); cw = ch * 16 / 9; }
+            ClientSize = new Size(cw, ch);
+            Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + (wa.Height - Height) / 2);
+        }
+
+        normalBounds = Bounds;
+        var area = Screen.FromRectangle(Bounds).WorkingArea;
+        MinimumSize = new Size(Math.Min(Theme.S(720), area.Width), Math.Min(Theme.S(420), area.Height));
+        if (settings.WasMaximized) WindowState = FormWindowState.Maximized;
+    }
+
+    void OnLoad(object? sender, EventArgs e)
+    {
+        Ui.UiScale = DeviceDpi / 96f;
+        FitBar();
+
+        splash?.SetStatus("Finding capture devices...");
+        catalog.Refresh();
+        settings.VideoDevice = catalog.ResolveVideo(settings.VideoDevice);
+        settings.AudioIn = catalog.ResolveAudioIn(settings.AudioIn);
+        settings.AudioOut = catalog.ResolveAudioOut(settings.AudioOut);
+
+        splash?.SetStatus("Reading video formats...");
+        catalog.Formats(settings.VideoDevice);
+
+        UpdateUiState();
+        meterTimer.Start();
+        pollTimer.Start();
+
+        if (settings.StartOnLaunch && catalog.Video.Count > 0)
+        {
+            splash?.SetStatus("Starting preview...");
+            StartPreview();
+        }
+        splash?.SetStatus("Ready");
+    }
+
+    async void OnShown(object? sender, EventArgs e)
+    {
+        if (settings.StartFullscreen && !fullscreen) ToggleFullscreen();
+        PositionBar();
+
+        if (splash != null)
+        {
+            var s = splash;
+            splash = null;
+            await s.FinishAsync(1600);
+        }
+        Activate();
+    }
+
+    void OnClosing(object? sender, FormClosingEventArgs e)
+    {
+        settings.WindowX = normalBounds.X;
+        settings.WindowY = normalBounds.Y;
+        settings.WindowWidth = normalBounds.Width;
+        settings.WindowHeight = normalBounds.Height;
+        settings.WasMaximized = fullscreen ? prevState == FormWindowState.Maximized : WindowState == FormWindowState.Maximized;
+        settings.Save();
+
+        pollTimer.Stop();
+        meterTimer.Stop();
+        audio.Stop();
+        video.Stop();
+    }
+
+    void OnBoundsChanged()
+    {
+        if (WindowState == FormWindowState.Normal && !fullscreen) normalBounds = Bounds;
+        PositionBar();
+    }
+
+    // ---------------- Preview ----------------
+
+    void TogglePreview()
     {
         if (running) StopPreview();
-        loading = true;
-        try
-        {
-            videoDevices = VideoPreview.GetDevices();
-            audioInputs = AudioPassthrough.GetInputs();
-            audioOutputs = AudioPassthrough.GetOutputs();
-
-            Fill(flyout.Video, videoDevices.Select(d => d.Name), settings.VideoDevice);
-            Fill(flyout.AudioIn, audioInputs.Select(d => d.FriendlyName), settings.AudioIn);
-
-            string? defOut = AudioPassthrough.DefaultOutputId();
-            string? defOutName = audioOutputs.FirstOrDefault(d => d.ID == defOut)?.FriendlyName;
-            Fill(flyout.AudioOut, audioOutputs.Select(d => d.FriendlyName), settings.AudioOut ?? defOutName);
-
-            LoadFormats();
-        }
-        finally { loading = false; }
-        UpdateUiState();
+        else StartPreview();
     }
-
-    void LoadFormats()
-    {
-        bool wasLoading = loading;
-        loading = true;
-        try
-        {
-            var cbo = flyout.Format;
-            cbo.Items.Clear();
-            cbo.Items.Add("Device default");
-            cbo.SelectedIndex = 0;
-            if (flyout.Video.SelectedIndex < 0) return;
-
-            List<VideoFormat> formats;
-            try { formats = VideoPreview.GetFormats(videoDevices[flyout.Video.SelectedIndex]); }
-            catch { return; }
-
-            foreach (var f in formats) cbo.Items.Add(f);
-
-            var saved = formats.FirstOrDefault(f => f.ToString() == settings.Format);
-            var best = saved ?? formats
-                .OrderByDescending(f => f.Width * f.Height)
-                .ThenByDescending(f => Math.Round(f.MaxFps))
-                .ThenBy(f => f.Subtype == "MJPG" ? 1 : 0)
-                .FirstOrDefault();
-            if (best != null) cbo.SelectedItem = best;
-        }
-        finally { loading = wasLoading; }
-    }
-
-    // ---------------- Start / stop ----------------
 
     void StartPreview()
     {
-        if (flyout.Video.SelectedIndex < 0)
+        var videoName = catalog.ResolveVideo(settings.VideoDevice);
+        var device = catalog.Video.FirstOrDefault(d => d.Name == videoName);
+        if (device == null)
         {
             lastError = null;
             UpdateUiState();
             return;
         }
+
         try
         {
             lastError = null;
-            activeFormat = flyout.Format.SelectedItem as VideoFormat;
-            video.Start(videoDevices[flyout.Video.SelectedIndex], activeFormat, videoPanel);
+            activeFormat = ResolveFormat(videoName!);
+            video.Start(device, activeFormat, videoPanel, settings.KeepAspectRatio);
+            activeVideo = videoName;
 
-            if (flyout.AudioIn.SelectedIndex >= 0 && flyout.AudioOut.SelectedIndex >= 0)
-                audio.Start(audioInputs[flyout.AudioIn.SelectedIndex], audioOutputs[flyout.AudioOut.SelectedIndex],
-                            delayMs, muted ? 0f : bar.Volume.Value / 100f);
+            activeAudioIn = catalog.ResolveAudioIn(settings.AudioIn);
+            activeAudioOut = catalog.ResolveAudioOut(settings.AudioOut);
+            var input = catalog.Inputs.FirstOrDefault(d => d.FriendlyName == activeAudioIn);
+            var output = catalog.Outputs.FirstOrDefault(d => d.FriendlyName == activeAudioOut);
+            if (input != null && output != null)
+            {
+                var (captureMs, outputMs) = settings.LatencyBuffers();
+                audio.Start(input, output, settings.DelayMs, settings.Muted ? 0f : settings.Volume / 100f, captureMs, outputMs);
+            }
 
             running = true;
         }
@@ -209,117 +229,73 @@ public sealed class MainForm : Form
         audio.Stop();
         video.Stop();
         running = false;
+        cursorHidden = false;
         UpdateUiState();
     }
 
-    void RestartIfRunning()
+    VideoFormat? ResolveFormat(string videoName)
     {
-        if (!running) return;
-        StopPreview();
-        StartPreview();
+        if (settings.Format == AppSettings.FormatDefault) return null;
+        var formats = catalog.Formats(videoName);
+        var exact = formats.FirstOrDefault(f => f.ToString() == settings.Format);
+        return exact ?? DeviceCatalog.PickForDisplay(formats, Screen.FromControl(this).Bounds.Size);
     }
-
-    // ---------------- UI state ----------------
 
     void UpdateUiState()
     {
-        bar.Play.Glyph = running ? Glyphs.Stop : Glyphs.Play;
-        bar.Play.Label = running ? "Stop" : "Start";
-
+        Ui.Running = running;
         if (running)
         {
             string detail = activeFormat != null
-                ? $"{activeFormat.Width}x{activeFormat.Height}  {activeFormat.MaxFps:0} fps"
+                ? $"{activeFormat.Width}×{activeFormat.Height}  ·  {activeFormat.MaxFps:0} fps"
                 : "Device default";
-            bar.Status.Set("LIVE", detail, Theme.Live);
+            Ui.SetStatus("LIVE", detail, Theme.Live);
         }
-        else if (lastError != null) bar.Status.Set("Error", "", Theme.Warning);
-        else bar.Status.Set("Idle", "", Theme.TextDim);
-
-        bar.Relayout();
+        else if (lastError != null) Ui.SetStatus("ERROR", "", Theme.Warning);
+        else if (catalog.Video.Count == 0) Ui.SetStatus("NO DEVICE", "", Theme.TextDim);
+        else Ui.SetStatus("READY", "", Theme.TextDim);
 
         videoPanel.ShowIdle = !running;
         videoPanel.Error = lastError;
-        videoPanel.HasDevice = videoDevices.Count > 0;
+        videoPanel.HasDevice = catalog.Video.Count > 0;
         videoPanel.Invalidate();
 
-        if (running) RestartHideTimer();
-        else { hideTimer.Stop(); ShowBar(); }
-        PositionPanels();
+        if (!running) ShowBar();
     }
 
-    void ApplyVolume()
+    // ---------------- Audio controls ----------------
+
+    void ApplyVolume() => audio.Volume = settings.Muted ? 0f : settings.Volume / 100f;
+
+    void SetVolume(int value)
     {
-        audio.Volume = muted ? 0f : bar.Volume.Value / 100f;
-        UpdateMuteGlyph();
+        settings.Volume = Math.Clamp(value, 0, 100);
+        Ui.Volume = settings.Volume;
+        if (settings.Muted && settings.Volume > 0) { settings.Muted = false; Ui.Muted = false; }
+        ApplyVolume();
     }
 
-    void UpdateMuteGlyph() =>
-        bar.Mute.Glyph = muted || bar.Volume.Value == 0 ? Glyphs.Mute : Glyphs.Volume;
+    void ToggleMute()
+    {
+        settings.Muted = !settings.Muted;
+        Ui.Muted = settings.Muted;
+        ApplyVolume();
+    }
 
     void SetDelay(int ms)
     {
-        delayMs = Math.Clamp(ms, 0, 500);
-        audio.SetDelay(delayMs);
-        UpdateDelayLabel();
+        settings.DelayMs = Math.Clamp(ms, 0, 500);
+        audio.SetDelay(settings.DelayMs);
+        Ui.DelayMs = settings.DelayMs;
     }
 
-    void UpdateDelayLabel() => bar.DelayValue.Text = $"{delayMs} ms";
+    // ---------------- Window behaviour ----------------
 
-    // ---------------- Floating panels ----------------
-
-    void PositionPanels()
+    void SetAlwaysOnTop(bool value)
     {
-        if (!IsHandleCreated || WindowState == FormWindowState.Minimized) return;
-        var r = RectangleToScreen(ClientRectangle);
-        bar.Location = new Point(r.Left + (r.Width - bar.Width) / 2, r.Bottom - bar.Height - Theme.S(24));
-
-        if (flyout.Visible)
-        {
-            int x = Math.Max(r.Left + Theme.S(12), bar.Right - flyout.Width);
-            int y = bar.Top - flyout.Height - Theme.S(10);
-            flyout.Location = new Point(x, y);
-        }
-    }
-
-    void ShowBar()
-    {
-        if (!IsHandleCreated || WindowState == FormWindowState.Minimized) return;
-        PositionPanels();
-        if (!bar.Visible) bar.Show();
-    }
-
-    void TryHideBar()
-    {
-        hideTimer.Stop();
-        if (!running) return;
-        if (flyout.Visible || bar.Bounds.Contains(Cursor.Position)) { hideTimer.Start(); return; }
-        bar.Hide();
-    }
-
-    void RestartHideTimer()
-    {
-        hideTimer.Stop();
-        hideTimer.Start();
-    }
-
-    void OnUserActivity()
-    {
-        var p = Cursor.Position;
-        if (p == lastMouse) return; // ignore repeated move messages with no real movement
-        lastMouse = p;
-        ShowBar();
-        if (running) RestartHideTimer();
-    }
-
-    void ToggleFlyout()
-    {
-        if (flyout.Visible) { flyout.Hide(); return; }
-        if ((DateTime.Now - flyoutClosedAt).TotalMilliseconds < 250) return; // just closed by this click
-        ShowBar();
-        flyout.Show();
-        PositionPanels();
-        flyout.Activate();
+        settings.AlwaysOnTop = value;
+        TopMost = value;
+        Ui.Pinned = value;
     }
 
     void ToggleFullscreen()
@@ -335,21 +311,152 @@ public sealed class MainForm : Form
         {
             FormBorderStyle = FormBorderStyle.Sizable;
             WindowState = prevState;
+            if (WindowState == FormWindowState.Normal) Bounds = normalBounds;
         }
         fullscreen = !fullscreen;
-        bar.FullScreen.Glyph = fullscreen ? Glyphs.BackToWindow : Glyphs.FullScreen;
-        tips.SetToolTip(bar.FullScreen, fullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (F)");
-        PositionPanels();
+        Ui.FullScreen = fullscreen;
+        if (!fullscreen) SetCursorHidden(false);
+        PositionBar();
+    }
+
+    void FitBar()
+    {
+        var size = bar.MeasureContent();
+        if (bar.Size != size) bar.Size = size;
+        PositionBar();
+    }
+
+    void PositionBar()
+    {
+        if (WindowState == FormWindowState.Minimized) return;
+        var c = ClientSize;
+        int margin = Math.Max(Theme.S(16), c.Height / 28); // scales with window/screen size
+        bar.Location = new Point((c.Width - bar.Width) / 2, c.Height - bar.Height - margin);
+    }
+
+    void ShowBar()
+    {
+        if (WindowState == FormWindowState.Minimized) return;
+        PositionBar();
+        if (!bar.Visible)
+        {
+            bar.Visible = true;
+            bar.BringToFront();
+        }
+    }
+
+    /// <summary>
+    /// While live the bar only appears when the pointer is near the bottom of the window (or over the bar).
+    /// When stopped it stays visible so Start is always reachable.
+    /// </summary>
+    void PollCursor()
+    {
+        if (!IsHandleCreated || WindowState == FormWindowState.Minimized) return;
+
+        var now = DateTime.Now;
+        var p = Cursor.Position;
+        bool moved = p != lastMouse;
+        if (moved) { lastMouse = p; lastMove = now; }
+
+        var zone = Rectangle.FromLTRB(
+            Math.Max(0, bar.Left - Theme.S(80)),
+            bar.Top - Theme.S(70),
+            Math.Min(ClientSize.Width, bar.Right + Theme.S(80)),
+            ClientSize.Height);
+        bool inZone = zone.Contains(PointToClient(p)) && Native.RootWindowAt(p) == Handle;
+
+        if (!running)
+        {
+            ShowBar();
+        }
+        else if (inZone || Ui.IsInteracting)
+        {
+            lastInZone = now;
+            ShowBar();
+        }
+        else if (bar.Visible && (now - lastInZone).TotalMilliseconds > 350)
+        {
+            bar.Hide();
+        }
+
+        bool hide = running && fullscreen && settings.HideCursorInFullscreen && !bar.Visible &&
+                    (now - lastMove).TotalMilliseconds > 2000;
+        SetCursorHidden(hide);
+    }
+
+    void SetCursorHidden(bool hide)
+    {
+        if (hide == cursorHidden) return;
+        cursorHidden = hide;
+        video.HideCursor(hide);
+    }
+
+    // ---------------- Dialogs ----------------
+
+    void OpenSettings()
+    {
+        var before = settings;
+        using var dlg = new SettingsDialog(settings.Clone(), catalog, ShowAbout);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        var next = dlg.Result;
+        // Keep window/runtime fields that the dialog does not edit
+        next.Muted = before.Muted;
+        next.WindowX = before.WindowX; next.WindowY = before.WindowY;
+        next.WindowWidth = before.WindowWidth; next.WindowHeight = before.WindowHeight;
+        next.WasMaximized = before.WasMaximized;
+
+        bool restart = next.VideoDevice != before.VideoDevice || next.Format != before.Format ||
+                       next.AudioIn != before.AudioIn || next.AudioOut != before.AudioOut ||
+                       next.LatencyMode != before.LatencyMode || next.KeepAspectRatio != before.KeepAspectRatio;
+
+        settings = next;
+        settings.Save();
+
+        SetAlwaysOnTop(settings.AlwaysOnTop);
+        SetVolume(settings.Volume);
+        SetDelay(settings.DelayMs);
+
+        if (running && restart)
+        {
+            StopPreview();
+            StartPreview();
+        }
+        else UpdateUiState();
+    }
+
+    void ShowAbout(IWin32Window owner)
+    {
+        var session = new List<InfoRow>
+        {
+            new("Status", running ? "Live" : lastError != null ? "Error: " + lastError : "Stopped"),
+            new("Video device", (running ? activeVideo : settings.VideoDevice) ?? "None"),
+            new("Capture format", running
+                ? activeFormat?.ToString() ?? "Device default"
+                : settings.Format == AppSettings.FormatAuto ? "Auto (best for this display)" : settings.Format ?? "Auto"),
+            new("Audio input", (running ? activeAudioIn : settings.AudioIn) ?? "None"),
+            new("Audio output", (running ? activeAudioOut : settings.AudioOut) ?? "None"),
+            new("Audio latency", settings.LatencyShortName),
+            new("Audio sync", $"{settings.DelayMs} ms"),
+            new("Settings file", AppSettings.FilePath, Path.GetDirectoryName(AppSettings.FilePath))
+        };
+
+        var screen = Screen.FromControl(this);
+        var display = new List<InfoRow>
+        {
+            new("Display", $"{screen.Bounds.Width}×{screen.Bounds.Height}  at {DeviceDpi * 100 / 96}% scale"),
+            new("Window", $"{ClientSize.Width}×{ClientSize.Height}{(fullscreen ? "  (fullscreen)" : "")}{(TopMost ? "  (always on top)" : "")}")
+        };
+
+        using var dlg = new AboutDialog(session, display);
+        dlg.ShowDialog(owner);
     }
 
     // ---------------- Input ----------------
 
     void OnVideoMouseDown(object? sender, MouseEventArgs e)
     {
-        OnUserActivity();
-        if (flyout.Visible) flyout.Hide();
         if (e.Button != MouseButtons.Left) return;
-
         var now = DateTime.Now;
         if (e.Clicks >= 2 || (now - lastClick).TotalMilliseconds <= SystemInformation.DoubleClickTime)
         {
@@ -363,77 +470,17 @@ public sealed class MainForm : Form
     {
         switch (keyData)
         {
-            case Keys.Space: if (running) StopPreview(); else StartPreview(); return true;
+            case Keys.Space: TogglePreview(); return true;
             case Keys.F11:
             case Keys.F: ToggleFullscreen(); return true;
             case Keys.Escape when fullscreen: ToggleFullscreen(); return true;
-            case Keys.M: muted = !muted; ApplyVolume(); OnUserActivity(); return true;
-            case Keys.Up: bar.Volume.Value += 5; ShowBar(); RestartHideTimer(); return true;
-            case Keys.Down: bar.Volume.Value -= 5; ShowBar(); RestartHideTimer(); return true;
+            case Keys.M: ToggleMute(); return true;
+            case Keys.T: SetAlwaysOnTop(!settings.AlwaysOnTop); return true;
+            case Keys.Up: SetVolume(settings.Volume + 5); return true;
+            case Keys.Down: SetVolume(settings.Volume - 5); return true;
+            case Keys.F1: ShowAbout(this); return true;
+            case Keys.Control | Keys.Oemcomma: OpenSettings(); return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
-    }
-
-    void DrawTooltip(object? sender, DrawToolTipEventArgs e)
-    {
-        using (var b = new SolidBrush(Theme.SurfaceRaised)) e.Graphics.FillRectangle(b, e.Bounds);
-        using (var p = new Pen(Theme.Border)) e.Graphics.DrawRectangle(p, 0, 0, e.Bounds.Width - 1, e.Bounds.Height - 1);
-        TextRenderer.DrawText(e.Graphics, e.ToolTipText, e.Font, e.Bounds, Theme.Text,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-    }
-
-    // ---------------- Settings ----------------
-
-    void SaveSettings()
-    {
-        settings.VideoDevice = flyout.Video.SelectedItem as string;
-        settings.Format = (flyout.Format.SelectedItem as VideoFormat)?.ToString();
-        settings.AudioIn = flyout.AudioIn.SelectedItem as string;
-        settings.AudioOut = flyout.AudioOut.SelectedItem as string;
-        settings.DelayMs = delayMs;
-        settings.Volume = bar.Volume.Value;
-        settings.Muted = muted;
-        settings.AutoStart = running;
-        settings.Save();
-    }
-
-    static void Fill(ComboBox cbo, IEnumerable<string> items, string? preferred)
-    {
-        cbo.Items.Clear();
-        foreach (var s in items) cbo.Items.Add(s);
-        if (cbo.Items.Count == 0) return;
-        int idx = preferred == null ? -1 : cbo.Items.IndexOf(preferred);
-        cbo.SelectedIndex = idx >= 0 ? idx : 0;
-    }
-}
-
-public sealed class AppSettings
-{
-    public string? VideoDevice { get; set; }
-    public string? Format { get; set; }
-    public string? AudioIn { get; set; }
-    public string? AudioOut { get; set; }
-    public int DelayMs { get; set; }
-    public int Volume { get; set; } = 100;
-    public bool Muted { get; set; }
-    public bool AutoStart { get; set; }
-
-    static string FilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CaptureViewer", "settings.json");
-
-    public static AppSettings Load()
-    {
-        try { return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new(); }
-        catch { return new(); }
-    }
-
-    public void Save()
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch { }
     }
 }

@@ -21,9 +21,9 @@ internal static class Theme
     public static readonly Color Warning       = Color.FromArgb(251, 191, 36);
     public static readonly Color Meter         = Color.FromArgb(52, 211, 153);
 
-    static readonly string UiFamily   = Pick("Segoe UI Variable Text", "Segoe UI");
-    static readonly string BoldFamily = Pick("Segoe UI Semibold", "Segoe UI");
-    static readonly string IconFamily = Pick("Segoe Fluent Icons", "Segoe MDL2 Assets");
+    public static readonly string UiFamily   = Pick("Segoe UI Variable Text", "Segoe UI");
+    public static readonly string BoldFamily = Pick("Segoe UI Semibold", "Segoe UI");
+    public static readonly string IconFamily = Pick("Segoe Fluent Icons", "Segoe MDL2 Assets");
     static readonly float DpiScale = GetDpiScale();
 
     public static Font Ui(float size) => new(UiFamily, size);
@@ -61,19 +61,37 @@ internal static class Theme
     }
 }
 
+/// <summary>Segoe Fluent Icons / Segoe MDL2 Assets code points.</summary>
 internal static class Glyphs
 {
-    public const string Play = "";
-    public const string Stop = "";
-    public const string Settings = "";
-    public const string FullScreen = "";
-    public const string BackToWindow = "";
-    public const string Volume = "";
-    public const string Mute = "";
-    public const string Refresh = "";
-    public const string Minus = "";
-    public const string Plus = "";
-    public const string Video = "";
+    public const string Play = "\uE768";
+    public const string Stop = "\uE71A";
+    public const string Settings = "\uE713";
+    public const string FullScreen = "\uE740";
+    public const string BackToWindow = "\uE73F";
+    public const string Volume = "\uE767";
+    public const string Mute = "\uE74F";
+    public const string Refresh = "\uE72C";
+    public const string Minus = "\uE738";
+    public const string Plus = "\uE710";
+    public const string Video = "\uE714";
+    public const string Pin = "\uE718";
+    public const string Info = "\uE946";
+    public const string Audio = "\uE8D6";
+    public const string Display = "\uE7F4";
+    public const string Power = "\uE7E8";
+    public const string Link = "\uE71B";
+    public const string Copy = "\uE8C8";
+    public const string Close = "\uE711";
+    public const string Check = "\uE73E";
+    public const string Folder = "\uE8B7";
+}
+
+internal static class ColorUtil
+{
+    public static Color Blend(Color a, Color b, float t) => Color.FromArgb(
+        (int)(a.A + (b.A - a.A) * t), (int)(a.R + (b.R - a.R) * t),
+        (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
 }
 
 internal static class Native
@@ -111,4 +129,20 @@ internal static class Native
     }
 
     public static void DarkControl(IntPtr h, string theme = "DarkMode_Explorer") => SetWindowTheme(h, theme, null);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct POINT { public int X, Y; }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr WindowFromPoint(POINT p);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+    /// <summary>Top-level window under a screen point (child windows such as the video resolve to their root).</summary>
+    public static IntPtr RootWindowAt(Point screenPoint)
+    {
+        var h = WindowFromPoint(new POINT { X = screenPoint.X, Y = screenPoint.Y });
+        return h == IntPtr.Zero ? IntPtr.Zero : GetAncestor(h, 2); // GA_ROOT
+    }
 }
