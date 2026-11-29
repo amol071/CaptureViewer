@@ -1,18 +1,12 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
-using System.Text;
 
 namespace CaptureViewer;
 
-internal sealed record InfoRow(string Key, string Value, string? Link = null);
-
-/// <summary>About window: app, build, git, system and current session details, with Copy info.</summary>
+/// <summary>About window: logo, name, version, developer and links.</summary>
 internal sealed class AboutDialog : Form
 {
-    readonly List<(string Section, List<InfoRow> Rows)> sections;
-
-    public AboutDialog(List<InfoRow> session, List<InfoRow> display)
+    public AboutDialog()
     {
         Text = "About " + AppInfo.Name;
         Icon = AppInfo.LoadIcon();
@@ -25,119 +19,58 @@ internal sealed class AboutDialog : Form
         Font = Theme.Ui(9.5f);
         KeyPreview = true;
 
-        sections = new()
-        {
-            ("APPLICATION", new List<InfoRow>
-            {
-                new("Version", AppInfo.Version),
-                new("Build date", AppInfo.BuildDate),
-                new("Git commit", AppInfo.GitCommit,
-                    AppInfo.GitCommit is "n/a" or "unknown" ? null : $"{AppInfo.RepositoryUrl}/commit/{AppInfo.GitCommit}"),
-                new("Git branch", AppInfo.GitBranch),
-                new("Repository", AppInfo.RepositoryUrl.Replace("https://", ""), AppInfo.RepositoryUrl),
-                new("Developer", AppInfo.Developer, AppInfo.GitHubProfile),
-                new("Libraries", $"NAudio {AppInfo.LibraryVersion(typeof(NAudio.Wave.WasapiOut))},  DirectShowLib {AppInfo.LibraryVersion(typeof(DirectShowLib.DsDevice))}")
-            }),
-            ("SYSTEM", new List<InfoRow>
-            {
-                new("Runtime", RuntimeInformation.FrameworkDescription),
-                new("OS", RuntimeInformation.OSDescription),
-                new("Architecture", RuntimeInformation.ProcessArchitecture.ToString()),
-                new("Video engine", "DirectShow, VMR9 renderer"),
-                new("Audio engine", "WASAPI shared mode (NAudio)")
-            }.Concat(display).ToList()),
-            ("SESSION", session)
-        };
-
-        BuildUi();
-    }
-
-    void BuildUi()
-    {
-        int width = Theme.S(600);
+        int width = Theme.S(460);
         int pad = Theme.S(28);
-        int keyW = Theme.S(140);
 
-        var header = new AboutHeader { Location = Point.Empty, Size = new Size(width, Theme.S(150)) };
+        var header = new AboutHeader { Location = Point.Empty, Size = new Size(width, Theme.S(244)) };
         Controls.Add(header);
 
-        int y = header.Bottom + Theme.S(12);
-        foreach (var (section, rows) in sections)
+        int y = header.Bottom + Theme.S(14);
+        y = AddRow("Version", AppInfo.Version, null, y, width, pad);
+        y = AddRow("Developer", AppInfo.Developer, AppInfo.GitHubProfile, y, width, pad);
+        y = AddRow("Project", AppInfo.RepositoryUrl.Replace("https://", ""), AppInfo.RepositoryUrl, y, width, pad);
+
+        y += Theme.S(16);
+        var close = new IconButton(Glyphs.Check, "Close") { Accent = true };
+        var github = new IconButton(Glyphs.Link, "View on GitHub");
+        close.Location = new Point(width - pad - close.Width, y);
+        github.Location = new Point(close.Left - Theme.S(8) - github.Width, y);
+        close.Click += (_, _) => Close();
+        github.Click += (_, _) => Open(AppInfo.RepositoryUrl);
+        Controls.Add(close);
+        Controls.Add(github);
+
+        ClientSize = new Size(width, y + close.Height + Theme.S(22));
+    }
+
+    int AddRow(string key, string value, string? link, int y, int width, int pad)
+    {
+        int keyW = Theme.S(110);
+        Controls.Add(new Label
+        {
+            Text = key, AutoSize = false, Size = new Size(keyW, Theme.S(26)), Location = new Point(pad, y),
+            ForeColor = Theme.TextDim, TextAlign = ContentAlignment.MiddleLeft
+        });
+        var bounds = new Rectangle(pad + keyW, y, width - pad * 2 - keyW, Theme.S(26));
+        if (link != null)
+        {
+            var l = new LinkLabel
+            {
+                Text = value, AutoSize = false, Bounds = bounds, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft,
+                LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = Theme.Accent, ActiveLinkColor = Theme.Text,
+                VisitedLinkColor = Theme.Accent
+            };
+            l.LinkClicked += (_, _) => Open(link);
+            Controls.Add(l);
+        }
+        else
         {
             Controls.Add(new Label
             {
-                Text = section, AutoSize = true, Font = Theme.UiBold(8f), ForeColor = Theme.Accent,
-                Location = new Point(pad, y), BackColor = Color.Transparent
+                Text = value, AutoSize = false, Bounds = bounds, ForeColor = Theme.Text, TextAlign = ContentAlignment.MiddleLeft
             });
-            y += Theme.S(24);
-
-            foreach (var row in rows)
-            {
-                Controls.Add(new Label
-                {
-                    Text = row.Key, AutoSize = false, Size = new Size(keyW, Theme.S(22)),
-                    Location = new Point(pad, y), ForeColor = Theme.TextDim, TextAlign = ContentAlignment.MiddleLeft
-                });
-
-                var valueBounds = new Rectangle(pad + keyW, y, width - pad * 2 - keyW, Theme.S(22));
-                if (row.Link != null)
-                {
-                    var link = new LinkLabel
-                    {
-                        Text = row.Value, AutoSize = false, Bounds = valueBounds, AutoEllipsis = true,
-                        TextAlign = ContentAlignment.MiddleLeft, LinkBehavior = LinkBehavior.HoverUnderline,
-                        LinkColor = Theme.AccentHover, ActiveLinkColor = Theme.Text, VisitedLinkColor = Theme.AccentHover
-                    };
-                    string target = row.Link;
-                    link.LinkClicked += (_, _) => Open(target);
-                    Controls.Add(link);
-                }
-                else
-                {
-                    Controls.Add(new Label
-                    {
-                        Text = row.Value, AutoSize = false, Bounds = valueBounds, AutoEllipsis = true,
-                        ForeColor = Theme.Text, TextAlign = ContentAlignment.MiddleLeft
-                    });
-                }
-                y += Theme.S(24);
-            }
-            y += Theme.S(12);
         }
-
-        // Footer
-        y += Theme.S(4);
-        var close = new IconButton(Glyphs.Check, "Close") { Accent = true };
-        var github = new IconButton(Glyphs.Link, "GitHub");
-        var copy = new IconButton(Glyphs.Copy, "Copy info");
-
-        close.Location = new Point(width - pad - close.Width, y);
-        github.Location = new Point(close.Left - Theme.S(8) - github.Width, y);
-        copy.Location = new Point(pad - Theme.S(3), y);
-
-        close.Click += (_, _) => Close();
-        github.Click += (_, _) => Open(AppInfo.RepositoryUrl);
-        copy.Click += (_, _) =>
-        {
-            try { Clipboard.SetText(BuildInfoText()); copy.Label = "Copied"; }
-            catch { copy.Label = "Copy failed"; }
-        };
-
-        Controls.AddRange(new Control[] { close, github, copy });
-        ClientSize = new Size(width, y + close.Height + Theme.S(20));
-    }
-
-    string BuildInfoText()
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"{AppInfo.Name} {AppInfo.Version}");
-        foreach (var (section, rows) in sections)
-        {
-            sb.AppendLine();
-            sb.AppendLine($"[{section}]");
-            foreach (var r in rows) sb.AppendLine($"{r.Key}: {r.Value}");
-        }
-        return sb.ToString();
+        return y + Theme.S(28);
     }
 
     static void Open(string target)
@@ -160,7 +93,7 @@ internal sealed class AboutDialog : Form
     }
 }
 
-/// <summary>Gradient header with logo, name, version and tagline.</summary>
+/// <summary>Centred logo, name, version chip and tagline over a soft accent glow.</summary>
 internal sealed class AboutHeader : Control
 {
     readonly Image? logo = AppInfo.LoadLogo();
@@ -179,34 +112,41 @@ internal sealed class AboutHeader : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.Clear(Theme.Background);
 
-        using (var bg = new LinearGradientBrush(ClientRectangle, Color.FromArgb(40, 34, 86), Theme.Background, 20f))
-            g.FillRectangle(bg, ClientRectangle);
+        int logoSize = Theme.S(88);
+        var lr = new Rectangle((Width - logoSize) / 2, Theme.S(26), logoSize, logoSize);
 
-        int logoSize = Theme.S(84);
-        var lr = new Rectangle(Theme.S(28), (Height - logoSize) / 2, logoSize, logoSize);
+        int glow = Theme.S(260);
+        using (var path = new GraphicsPath())
+        {
+            path.AddEllipse(Width / 2 - glow / 2, lr.Top + logoSize / 2 - glow / 2, glow, glow);
+            using var pgb = new PathGradientBrush(path)
+            {
+                CenterColor = Color.FromArgb(60, Theme.Accent),
+                SurroundColors = new[] { Color.FromArgb(0, Theme.Accent) }
+            };
+            g.FillPath(pgb, path);
+        }
         if (logo != null) g.DrawImage(logo, lr);
 
-        int x = lr.Right + Theme.S(20);
-        int y = lr.Top + Theme.S(6);
-        TextRenderer.DrawText(g, AppInfo.Name, nameFont, new Point(x, y), Theme.Text, TextFormatFlags.NoPadding);
+        const TextFormatFlags center = TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.NoPadding;
+        int y = lr.Bottom + Theme.S(14);
+        TextRenderer.DrawText(g, AppInfo.Name, nameFont, new Rectangle(0, y, Width, Theme.S(34)), Theme.Text, center);
 
-        // Version chip
-        string ver = "v" + AppInfo.Version;
+        string ver = "Version " + AppInfo.Version;
         var vs = TextRenderer.MeasureText(ver, versionFont, Size.Empty, TextFormatFlags.NoPadding);
-        int nameW = TextRenderer.MeasureText(AppInfo.Name, nameFont, Size.Empty, TextFormatFlags.NoPadding).Width;
-        var chip = new Rectangle(x + nameW + Theme.S(12), y + Theme.S(6), vs.Width + Theme.S(16), vs.Height + Theme.S(8));
-        using (var cb = new SolidBrush(Color.FromArgb(70, Theme.Accent)))
+        var chip = new Rectangle((Width - vs.Width - Theme.S(18)) / 2, y + Theme.S(38), vs.Width + Theme.S(18), vs.Height + Theme.S(8));
+        using (var cb = new SolidBrush(Color.FromArgb(55, Theme.Accent)))
         using (var p = Theme.RoundRect(chip, chip.Height / 2f))
             g.FillPath(cb, p);
-        TextRenderer.DrawText(g, ver, versionFont, chip, Theme.AccentHover,
+        TextRenderer.DrawText(g, ver, versionFont, chip, Theme.IsDark ? Theme.AccentHover : Theme.AccentPressed,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
-        TextRenderer.DrawText(g, AppInfo.Tagline, taglineFont, new Point(x, y + Theme.S(40)), Theme.TextDim, TextFormatFlags.NoPadding);
-        TextRenderer.DrawText(g, $"by {AppInfo.Developer}", taglineFont, new Point(x, y + Theme.S(62)), Theme.TextDim, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, AppInfo.Tagline, taglineFont, new Rectangle(0, chip.Bottom + Theme.S(10), Width, Theme.S(22)), Theme.TextDim, center);
 
         using var line = new Pen(Theme.Border);
-        g.DrawLine(line, 0, Height - 1, Width, Height - 1);
+        g.DrawLine(line, Theme.S(28), Height - 1, Width - Theme.S(28), Height - 1);
     }
 
     protected override void Dispose(bool disposing)

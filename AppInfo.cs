@@ -22,17 +22,6 @@ internal static class AppInfo
         }
     }
 
-    // Filled in at build time by the AddBuildMetadata target in CaptureViewer.csproj
-    public static string GitCommit => Metadata("GitCommit");
-    public static string GitBranch => Metadata("GitBranch");
-    public static string BuildDate => Metadata("BuildDate");
-
-    static string Metadata(string key)
-    {
-        var value = Asm.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == key)?.Value;
-        return string.IsNullOrWhiteSpace(value) ? "n/a" : value.Trim();
-    }
-
     public static string LibraryVersion(Type t) => t.Assembly.GetName().Version?.ToString(3) ?? "?";
 
     public static Icon LoadIcon()

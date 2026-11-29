@@ -218,6 +218,7 @@ internal sealed class Slider : Control
         float r = Theme.S(hover || dragging ? 7 : 6);
         float cx = t.X + fill, cy = t.Y + t.Height / 2f;
         using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, cx - r, cy - r, r * 2, r * 2);
+        using (var pen = new Pen(Theme.Border)) g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
     }
 
     void SetFromX(int x) => Value = (int)Math.Round((x - Track.X) / (float)Track.Width * Maximum);
@@ -410,7 +411,7 @@ internal sealed class ToggleSwitch : Control
         int pad = Theme.S(3);
         int d = Height - pad * 2;
         int x = on ? Width - d - pad : pad;
-        using var kb = new SolidBrush(on ? Color.White : Color.FromArgb(205, 205, 214));
+        using var kb = new SolidBrush(on || !Theme.IsDark ? Color.White : Color.FromArgb(205, 205, 214));
         g.FillEllipse(kb, x, pad, d, d);
     }
 

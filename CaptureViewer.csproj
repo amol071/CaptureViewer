@@ -13,7 +13,7 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
 
     <!-- App details (shown in About, file properties and the installer) -->
-    <Version>1.1.0</Version>
+    <Version>1.2.1</Version>
     <Product>Capture Viewer</Product>
     <AssemblyTitle>Capture Viewer</AssemblyTitle>
     <Description>Low-latency capture card viewer for Windows</Description>
@@ -22,6 +22,24 @@
     <Copyright>Copyright (c) 2026 Amol Vyavaharkar</Copyright>
     <RepositoryUrl>https://github.com/amol071/CaptureViewer</RepositoryUrl>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+
+    <!-- Publish = one self-contained exe (no .NET install needed) plus ffmpeg next to it -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <SelfContained>true</SelfContained>
+  </PropertyGroup>
+
+  <!-- FFmpeg (used for recording) is downloaded once into .\ffmpeg\ and shipped with every build -->
+  <PropertyGroup>
+    <FfmpegDir>$(MSBuildProjectDirectory)\ffmpeg</FfmpegDir>
+    <FfmpegExe>$(FfmpegDir)\ffmpeg.exe</FfmpegExe>
+    <FfmpegZipUrl>https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip</FfmpegZipUrl>
+    <FfmpegTemp>$(MSBuildProjectDirectory)\obj\ffmpeg-download</FfmpegTemp>
   </PropertyGroup>
 
   <ItemGroup>
@@ -30,40 +48,28 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Remove="ffmpeg\**" />
+    <None Include="ffmpeg\ffmpeg.exe" Link="ffmpeg\ffmpeg.exe"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <Target Name="FetchFfmpeg" BeforeTargets="BeforeBuild;AssignTargetPaths" Condition="!Exists('$(FfmpegExe)')">
+    <Message Importance="high" Text="FFmpeg not found in $(FfmpegDir). Downloading it once (about 140 MB)..." />
+    <RemoveDir Directories="$(FfmpegTemp)" />
+    <DownloadFile SourceUrl="$(FfmpegZipUrl)" DestinationFolder="$(FfmpegTemp)" DestinationFileName="ffmpeg.zip" Retries="3" RetryDelayMilliseconds="3000" />
+    <Unzip SourceFiles="$(FfmpegTemp)\ffmpeg.zip" DestinationFolder="$(FfmpegTemp)\extracted" OverwriteReadOnlyFiles="true" />
+    <ItemGroup>
+      <_FfmpegBinary Include="$(FfmpegTemp)\extracted\**\bin\ffmpeg.exe" />
+    </ItemGroup>
+    <Error Condition="'@(_FfmpegBinary)' == ''" Text="ffmpeg.exe was not found in the downloaded archive. Place ffmpeg.exe in $(FfmpegDir) manually." />
+    <Copy SourceFiles="@(_FfmpegBinary)" DestinationFolder="$(FfmpegDir)" />
+    <RemoveDir Directories="$(FfmpegTemp)" />
+    <Message Importance="high" Text="FFmpeg ready: $(FfmpegExe)" />
+  </Target>
+
+  <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" LogicalName="app.ico" />
     <EmbeddedResource Include="Assets\logo.png" LogicalName="logo.png" />
   </ItemGroup>
-
-  <!-- Stamps git commit, branch and build date into the assembly for the About window.
-       Falls back to "unknown" when git is not installed or the folder is not a repository. -->
-  <Target Name="AddBuildMetadata" BeforeTargets="GetAssemblyAttributes">
-    <Exec Command="git rev-parse --short HEAD 2&gt;nul" ConsoleToMSBuild="true" IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
-      <Output TaskParameter="ConsoleOutput" PropertyName="GitCommit" />
-      <Output TaskParameter="ExitCode" PropertyName="GitCommitExit" />
-    </Exec>
-    <Exec Command="git rev-parse --abbrev-ref HEAD 2&gt;nul" ConsoleToMSBuild="true" IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
-      <Output TaskParameter="ConsoleOutput" PropertyName="GitBranch" />
-      <Output TaskParameter="ExitCode" PropertyName="GitBranchExit" />
-    </Exec>
-    <PropertyGroup>
-      <GitCommit Condition="'$(GitCommitExit)' != '0'">unknown</GitCommit>
-      <GitBranch Condition="'$(GitBranchExit)' != '0'">unknown</GitBranch>
-      <BuildDate>$([System.DateTime]::Now.ToString("yyyy-MM-dd HH:mm"))</BuildDate>
-    </PropertyGroup>
-    <ItemGroup>
-      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
-        <_Parameter1>GitCommit</_Parameter1>
-        <_Parameter2>$(GitCommit)</_Parameter2>
-      </AssemblyAttribute>
-      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
-        <_Parameter1>GitBranch</_Parameter1>
-        <_Parameter2>$(GitBranch)</_Parameter2>
-      </AssemblyAttribute>
-      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
-        <_Parameter1>BuildDate</_Parameter1>
-        <_Parameter2>$(BuildDate)</_Parameter2>
-      </AssemblyAttribute>
-    </ItemGroup>
-  </Target>
 
 </Project>

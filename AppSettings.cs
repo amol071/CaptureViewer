@@ -31,6 +31,36 @@ public sealed class AppSettings
     public bool ShowSplash { get; set; } = true;
     public bool StartOnLaunch { get; set; } = true;
 
+    // Appearance
+    public string ThemeName { get; set; } = "Midnight";
+
+    // Screenshots
+    public string ScreenshotFolder { get; set; } = DefaultFolder(Environment.SpecialFolder.MyPictures);
+    public string ScreenshotFormat { get; set; } = "PNG";
+    public bool ScreenshotToClipboard { get; set; }
+
+    // Recording
+    public string RecordingFolder { get; set; } = DefaultFolder(Environment.SpecialFolder.MyVideos);
+    public RecordingContainer RecordingContainer { get; set; } = RecordingContainer.MkvThenMp4;
+    public RecordingEncoder RecordingEncoder { get; set; } = RecordingEncoder.Auto;
+    public int RecordingHeight { get; set; } = 1080;   // 0 = same as source
+    public int RecordingFps { get; set; } = 60;
+    public int RecordingQuality { get; set; }          // 0 high, 1 balanced, 2 small
+    public bool ShowRecordingIndicator { get; set; } = true;
+    public string? FfmpegPath { get; set; }
+
+    // Hotkeys (action name -> Keys value). Missing entries use the defaults.
+    public Dictionary<string, int> Hotkeys { get; set; } = new();
+    public bool GlobalHotkeys { get; set; }
+
+    public Keys GetHotkey(HotkeyAction action) =>
+        Hotkeys.TryGetValue(action.ToString(), out int k) ? (Keys)k : CaptureViewer.Hotkeys.Default(action);
+
+    public void SetHotkey(HotkeyAction action, Keys keys) => Hotkeys[action.ToString()] = (int)keys;
+
+    static string DefaultFolder(Environment.SpecialFolder root) =>
+        Path.Combine(Environment.GetFolderPath(root), "Capture Viewer");
+
     // Window
     public int? WindowX { get; set; }
     public int? WindowY { get; set; }
@@ -97,6 +127,10 @@ internal sealed class DeviceCatalog
         try { Outputs = AudioPassthrough.GetOutputs(); } catch { Outputs = new(); }
         string? id = AudioPassthrough.DefaultOutputId();
         DefaultOutputName = Outputs.FirstOrDefault(o => o.ID == id)?.FriendlyName;
+
+        Log.Info($"Video devices ({Video.Count}): " + string.Join(" | ", Video.Select(d => d.Name)));
+        Log.Info($"Audio inputs ({Inputs.Count}): " + string.Join(" | ", Inputs.Select(d => d.FriendlyName)));
+        Log.Info($"Audio outputs ({Outputs.Count}): " + string.Join(" | ", Outputs.Select(d => d.FriendlyName)) + $"  (default: {DefaultOutputName ?? "none"})");
     }
 
     /// <summary>Formats for a device. Cached, because a device that is already streaming may refuse to list them.</summary>
@@ -108,8 +142,10 @@ internal sealed class DeviceCatalog
         var dev = Video.FirstOrDefault(d => d.Name == deviceName);
         if (dev == null) return new();
         List<VideoFormat> formats;
-        try { formats = VideoPreview.GetFormats(dev); } catch { formats = new(); }
+        try { formats = VideoPreview.GetFormats(dev); }
+        catch (Exception ex) { Log.Warn($"Could not read formats for '{deviceName}'", ex); formats = new(); }
         formatCache[deviceName] = formats;
+        Log.Info($"Formats for '{deviceName}' ({formats.Count}): " + string.Join(", ", formats));
         return formats;
     }
 

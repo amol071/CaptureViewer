@@ -4,22 +4,74 @@ using System.Runtime.InteropServices;
 
 namespace CaptureViewer;
 
+/// <summary>A complete colour set. All UI colours come from the active palette.</summary>
+internal sealed record ThemePalette(
+    string Name, bool IsDark,
+    Color Background, Color Surface, Color SurfaceRaised, Color Hover, Color Pressed, Color Border,
+    Color Text, Color TextDim, Color Accent, Color AccentHover, Color AccentPressed, Color Bar)
+{
+    public Color Live { get; init; } = Color.FromArgb(244, 63, 94);
+    public Color Warning { get; init; } = Color.FromArgb(251, 191, 36);
+    public Color Meter { get; init; } = Color.FromArgb(52, 211, 153);
+
+    static Color C(int r, int g, int b) => Color.FromArgb(r, g, b);
+
+    public static readonly ThemePalette Midnight = new("Midnight", true,
+        C(11, 11, 13), C(24, 24, 28), C(34, 34, 40), C(46, 46, 54), C(60, 60, 70), C(52, 52, 60),
+        C(242, 242, 246), C(146, 146, 158), C(108, 99, 255), C(128, 120, 255), C(88, 80, 230), C(19, 19, 23));
+
+    public static readonly ThemePalette Ocean = new("Ocean", true,
+        C(8, 13, 20), C(17, 26, 38), C(25, 37, 53), C(34, 50, 70), C(45, 64, 88), C(40, 58, 80),
+        C(236, 244, 252), C(138, 160, 184), C(14, 165, 233), C(56, 189, 248), C(2, 132, 199), C(13, 20, 30));
+
+    public static readonly ThemePalette Emerald = new("Emerald", true,
+        C(9, 13, 11), C(19, 27, 23), C(27, 38, 32), C(37, 51, 43), C(48, 66, 56), C(43, 60, 50),
+        C(236, 248, 241), C(140, 166, 152), C(16, 185, 129), C(52, 211, 153), C(5, 150, 105), C(14, 20, 17));
+
+    public static readonly ThemePalette Sunset = new("Sunset", true,
+        C(16, 10, 12), C(30, 20, 24), C(42, 28, 33), C(56, 38, 44), C(72, 48, 56), C(66, 44, 51),
+        C(250, 240, 242), C(176, 150, 156), C(249, 115, 22), C(251, 146, 60), C(234, 88, 12), C(23, 15, 18));
+
+    public static readonly ThemePalette Rose = new("Rose", true,
+        C(14, 10, 14), C(28, 21, 28), C(39, 29, 39), C(53, 40, 53), C(68, 52, 68), C(62, 46, 62),
+        C(250, 240, 248), C(172, 150, 168), C(236, 72, 153), C(244, 114, 182), C(219, 39, 119), C(21, 15, 21));
+
+    public static readonly ThemePalette Graphite = new("Graphite", true,
+        C(12, 12, 12), C(26, 26, 26), C(36, 36, 36), C(48, 48, 48), C(62, 62, 62), C(54, 54, 54),
+        C(240, 240, 240), C(150, 150, 150), C(120, 120, 128), C(150, 150, 158), C(96, 96, 104), C(20, 20, 20));
+
+    public static readonly ThemePalette Light = new("Light", false,
+        C(243, 244, 247), C(255, 255, 255), C(236, 237, 242), C(226, 228, 235), C(212, 215, 224), C(214, 217, 225),
+        C(20, 22, 28), C(100, 106, 120), C(99, 102, 241), C(79, 70, 229), C(67, 56, 202), C(255, 255, 255));
+
+    public static readonly ThemePalette[] All = { Midnight, Ocean, Emerald, Sunset, Rose, Graphite, Light };
+
+    public static ThemePalette Find(string? name) =>
+        All.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? Midnight;
+}
+
 internal static class Theme
 {
-    public static readonly Color Background    = Color.FromArgb(11, 11, 13);
-    public static readonly Color Surface       = Color.FromArgb(24, 24, 28);
-    public static readonly Color SurfaceRaised = Color.FromArgb(34, 34, 40);
-    public static readonly Color Hover         = Color.FromArgb(46, 46, 54);
-    public static readonly Color Pressed       = Color.FromArgb(60, 60, 70);
-    public static readonly Color Border        = Color.FromArgb(52, 52, 60);
-    public static readonly Color Text          = Color.FromArgb(242, 242, 246);
-    public static readonly Color TextDim       = Color.FromArgb(146, 146, 158);
-    public static readonly Color Accent        = Color.FromArgb(108, 99, 255);
-    public static readonly Color AccentHover   = Color.FromArgb(128, 120, 255);
-    public static readonly Color AccentPressed = Color.FromArgb(88, 80, 230);
-    public static readonly Color Live          = Color.FromArgb(244, 63, 94);
-    public static readonly Color Warning       = Color.FromArgb(251, 191, 36);
-    public static readonly Color Meter         = Color.FromArgb(52, 211, 153);
+    public static ThemePalette Current { get; private set; } = ThemePalette.Midnight;
+
+    public static bool IsDark => Current.IsDark;
+    public static Color Background => Current.Background;
+    public static Color Surface => Current.Surface;
+    public static Color SurfaceRaised => Current.SurfaceRaised;
+    public static Color Hover => Current.Hover;
+    public static Color Pressed => Current.Pressed;
+    public static Color Border => Current.Border;
+    public static Color Text => Current.Text;
+    public static Color TextDim => Current.TextDim;
+    public static Color Accent => Current.Accent;
+    public static Color AccentHover => Current.AccentHover;
+    public static Color AccentPressed => Current.AccentPressed;
+    public static Color Bar => Current.Bar;
+    public static Color Live => Current.Live;
+    public static Color Warning => Current.Warning;
+    public static Color Meter => Current.Meter;
+
+    public static void Apply(ThemePalette palette) => Current = palette;
 
     public static readonly string UiFamily   = Pick("Segoe UI Variable Text", "Segoe UI");
     public static readonly string BoldFamily = Pick("Segoe UI Semibold", "Segoe UI");
@@ -85,6 +137,12 @@ internal static class Glyphs
     public const string Close = "\uE711";
     public const string Check = "\uE73E";
     public const string Folder = "\uE8B7";
+    public const string Camera = "\uE722";
+    public const string Record = "\uE7C8";
+    public const string Keyboard = "\uE765";
+    public const string Palette = "\uE790";
+    public const string Download = "\uE896";
+    public const string Save = "\uE74E";
 }
 
 internal static class ColorUtil
@@ -102,9 +160,10 @@ internal static class Native
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     static extern int SetWindowTheme(IntPtr hwnd, string? appName, string? idList);
 
+    /// <summary>Dark or light title bar to match the active theme.</summary>
     public static void DarkTitleBar(IntPtr h)
     {
-        int on = 1;
+        int on = Theme.IsDark ? 1 : 0;
         if (DwmSetWindowAttribute(h, 20, ref on, 4) != 0) // DWMWA_USE_IMMERSIVE_DARK_MODE
             DwmSetWindowAttribute(h, 19, ref on, 4);      // older Windows 10 builds
     }
@@ -128,7 +187,9 @@ internal static class Native
         DwmSetWindowAttribute(h, 35, ref v, 4); // DWMWA_CAPTION_COLOR (Win11)
     }
 
-    public static void DarkControl(IntPtr h, string theme = "DarkMode_Explorer") => SetWindowTheme(h, theme, null);
+    /// <summary>Dark scrollbars/dropdowns for dark themes; normal visuals for light themes.</summary>
+    public static void DarkControl(IntPtr h, string theme = "DarkMode_Explorer") =>
+        SetWindowTheme(h, Theme.IsDark ? theme : "Explorer", null);
 
     [StructLayout(LayoutKind.Sequential)]
     struct POINT { public int X, Y; }

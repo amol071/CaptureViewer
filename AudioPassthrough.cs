@@ -27,6 +27,12 @@ public sealed class AudioPassthrough : IDisposable
     int bitsPerSample;
     float peak;
 
+    /// <summary>Raw capture audio (before volume/mute), raised on the capture thread. The buffer is reused: copy it.</summary>
+    public event Action<byte[], int>? SamplesCaptured;
+
+    /// <summary>Format of the data passed to <see cref="SamplesCaptured"/>; null when audio is not running.</summary>
+    public AudioFormatInfo? CaptureFormat { get; private set; }
+
     /// <summary>Highest input sample level (0..1) since the last call. Used for the level meter.</summary>
     public float TakePeak()
     {
@@ -74,6 +80,7 @@ public sealed class AudioPassthrough : IDisposable
                 : new WaveFormat(cf.SampleRate, cf.BitsPerSample, cf.Channels);
             floatSamples = isFloat;
             bitsPerSample = bufferFormat.BitsPerSample;
+            CaptureFormat = new AudioFormatInfo(bufferFormat.SampleRate, bufferFormat.Channels, bufferFormat.BitsPerSample, isFloat);
 
             buffer = new BufferedWaveProvider(bufferFormat)
             {
@@ -97,8 +104,9 @@ public sealed class AudioPassthrough : IDisposable
             output.Play();
             capture.StartRecording();
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Error("Audio passthrough failed to start", ex);
             Stop();
             throw;
         }
@@ -124,6 +132,7 @@ public sealed class AudioPassthrough : IDisposable
     {
         if (e.BytesRecorded == 0) return;
         UpdatePeak(e.Buffer, e.BytesRecorded);
+        try { SamplesCaptured?.Invoke(e.Buffer, e.BytesRecorded); } catch { }
         lock (gate)
         {
             var b = buffer;
@@ -189,8 +198,24 @@ public sealed class AudioPassthrough : IDisposable
             output = null;
         }
         lock (gate) { buffer = null; }
+        CaptureFormat = null;
         volumeProvider = null;
     }
 
     public void Dispose() => Stop();
+}
+
+/// <summary>Raw PCM layout of captured audio.</summary>
+public sealed record AudioFormatInfo(int SampleRate, int Channels, int BitsPerSample, bool IsFloat)
+{
+    public int BlockAlign => Channels * BitsPerSample / 8;
+
+    /// <summary>FFmpeg raw input format name.</summary>
+    public string FfmpegFormat => IsFloat ? (BitsPerSample == 64 ? "f64le" : "f32le") : BitsPerSample switch
+    {
+        8 => "u8",
+        24 => "s24le",
+        32 => "s32le",
+        _ => "s16le"
+    };
 }

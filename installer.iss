@@ -1,5 +1,5 @@
 #define AppName "Capture Viewer"
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.1"
 #define AppPublisher "Amol Vyavaharkar"
 #define AppURL "https://github.com/amol071/CaptureViewer"
 #define AppExeName "CaptureViewer.exe"
@@ -42,4 +42,5 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\log"
 Type: filesandordirs; Name: "{userappdata}\CaptureViewer"

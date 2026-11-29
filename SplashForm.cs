@@ -77,7 +77,7 @@ internal sealed class SplashForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
-        using (var bg = new LinearGradientBrush(ClientRectangle, Color.FromArgb(26, 22, 48), Theme.Background, 50f))
+        using (var bg = new LinearGradientBrush(ClientRectangle, ColorUtil.Blend(Theme.Background, Theme.Accent, 0.16f), Theme.Background, 50f))
             g.FillRectangle(bg, ClientRectangle);
 
         int logoSize = Theme.S(92);

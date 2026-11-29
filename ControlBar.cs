@@ -2,7 +2,7 @@ using System.Drawing.Drawing2D;
 
 namespace CaptureViewer;
 
-internal enum BarZone { None, Play, Mute, Volume, Minus, Plus, Pin, Settings, Info, FullScreen }
+internal enum BarZone { None, Play, Screenshot, Record, Mute, Volume, Minus, Plus, Pin, Settings, Info, FullScreen }
 
 /// <summary>
 /// The whole control bar drawn as one surface: play/stop, status, volume with level meter,
@@ -10,7 +10,7 @@ internal enum BarZone { None, Play, Mute, Volume, Minus, Plus, Pin, Settings, In
 /// </summary>
 internal sealed class BarSurface : Control
 {
-    public static readonly Color Background = Color.FromArgb(19, 19, 23);
+    public static Color Background => Theme.Bar;
 
     readonly Dictionary<BarZone, Rectangle> zones = new();
     readonly List<int> dividers = new();
@@ -24,12 +24,15 @@ internal sealed class BarSurface : Control
     BarZone hover, pressed;
     bool dragging;
 
-    bool running, muted, pinned, fullScreen;
+    bool running, muted, pinned, fullScreen, recording;
+    TimeSpan recordingTime;
+    Func<HotkeyAction, string>? hotkeyText;
     int volume = 100, delayMs;
     float level;
     string statusText = "READY", statusDetail = "";
     Color statusColor = Theme.TextDim;
 
+    public event EventHandler? ScreenshotClicked, RecordClicked;
     public event EventHandler? PlayClicked, MuteClicked, DelayMinusClicked, DelayPlusClicked,
         PinClicked, SettingsClicked, InfoClicked, FullScreenClicked, VolumeChanged, LayoutChanged;
 
@@ -66,6 +69,32 @@ internal sealed class BarSurface : Control
     public bool Pinned { get => pinned; set { pinned = value; Invalidate(); } }
     public bool FullScreen { get => fullScreen; set { fullScreen = value; Invalidate(); } }
     public int DelayMs { get => delayMs; set { delayMs = value; Invalidate(); } }
+
+    /// <summary>Supplies the current shortcut text for tooltips.</summary>
+    public Func<HotkeyAction, string>? HotkeyText { get => hotkeyText; set => hotkeyText = value; }
+
+    public bool Recording
+    {
+        get => recording;
+        set
+        {
+            if (recording == value) return;
+            recording = value;
+            Relayout();
+            LayoutChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public TimeSpan RecordingTime
+    {
+        get => recordingTime;
+        set
+        {
+            if ((int)value.TotalSeconds == (int)recordingTime.TotalSeconds) return;
+            recordingTime = value;
+            if (zones.TryGetValue(BarZone.Record, out var r)) Invalidate(r);
+        }
+    }
     public int Volume { get => volume; set { volume = Math.Clamp(value, 0, 100); Invalidate(); } }
 
     public float Level
@@ -132,6 +161,16 @@ internal sealed class BarSurface : Control
         int detailW = statusDetail.Length > 0 ? TextWidth(statusDetail, uiFont) + P(10) : 0;
         statusRect = new Rectangle(x, cy - P(16), P(14 + 8 + 8) + textW + detailW + P(14), P(32));
         x = statusRect.Right;
+
+        Divider();
+        zones[BarZone.Screenshot] = Square(P(36)); x += P(2);
+        if (recording)
+        {
+            int w = P(36 + 6 + 12) + TextWidth("00:00:00", boldFont);
+            zones[BarZone.Record] = new Rectangle(x, cy - P(18), w, P(36));
+            x += w;
+        }
+        else zones[BarZone.Record] = Square(P(36));
 
         Divider();
         zones[BarZone.Mute] = Square(P(36)); x += P(4);
@@ -233,6 +272,10 @@ internal sealed class BarSurface : Control
         using (var b = new SolidBrush(Theme.Border))
             foreach (var d in dividers) g.FillRectangle(b, d, cy - P(12), 1, P(24));
 
+        // Capture
+        IconButton(g, BarZone.Screenshot, Glyphs.Camera, false, iconFont);
+        DrawRecordButton(g);
+
         // Volume
         IconButton(g, BarZone.Mute, muted || volume == 0 ? Glyphs.Mute : Glyphs.Volume, false, iconFont);
         DrawSlider(g);
@@ -249,6 +292,38 @@ internal sealed class BarSurface : Control
         IconButton(g, BarZone.Settings, Glyphs.Settings, false, iconFont);
         IconButton(g, BarZone.Info, Glyphs.Info, false, iconFont);
         IconButton(g, BarZone.FullScreen, fullScreen ? Glyphs.BackToWindow : Glyphs.FullScreen, false, iconFont);
+    }
+
+    void DrawRecordButton(Graphics g)
+    {
+        var r = zones[BarZone.Record];
+        if (!recording)
+        {
+            var bg = pressed == BarZone.Record ? Theme.Pressed : hover == BarZone.Record ? Theme.Hover : (Color?)null;
+            if (bg.HasValue) FillCircle(g, r, bg.Value);
+            int d = P(14);
+            using var b = new SolidBrush(Theme.Live);
+            g.FillEllipse(b, r.X + (r.Width - d) / 2, r.Y + (r.Height - d) / 2, d, d);
+            using var ring = new Pen(Theme.Text, Math.Max(1, P(2)));
+            int rd = P(20);
+            g.DrawEllipse(ring, r.X + (r.Width - rd) / 2, r.Y + (r.Height - rd) / 2, rd, rd);
+            return;
+        }
+
+        // Recording: red pill with a stop square and the elapsed time
+        Color pill = Theme.Live;
+        if (pressed == BarZone.Record) pill = ColorUtil.Blend(pill, Color.Black, 0.18f);
+        else if (hover == BarZone.Record) pill = ColorUtil.Blend(pill, Color.White, 0.12f);
+        FillRound(g, r, pill, r.Height / 2f);
+
+        int sq = P(10);
+        bool blink = DateTime.Now.Millisecond < 500;
+        using (var b = new SolidBrush(blink ? Color.White : Color.FromArgb(200, Color.White)))
+            g.FillRectangle(b, r.X + P(14), r.Y + (r.Height - sq) / 2, sq, sq);
+
+        string time = $"{(int)recordingTime.TotalHours:00}:{recordingTime.Minutes:00}:{recordingTime.Seconds:00}";
+        var tr = new Rectangle(r.X + P(32), r.Y, r.Width - P(40), r.Height);
+        DrawText(g, time, boldFont, tr, Color.White);
     }
 
     void DrawSlider(Graphics g)
@@ -271,6 +346,8 @@ internal sealed class BarSurface : Control
         float cx = track.X + fill, cy = track.Y + track.Height / 2f;
         using var tb = new SolidBrush(Color.White);
         g.FillEllipse(tb, cx - rad, cy - rad, rad * 2, rad * 2);
+        using var tp = new Pen(Theme.Border);
+        g.DrawEllipse(tp, cx - rad, cy - rad, rad * 2, rad * 2);
     }
 
     void IconButton(Graphics g, BarZone z, string glyph, bool active, Font font)
@@ -399,6 +476,8 @@ internal sealed class BarSurface : Control
         var handler = z switch
         {
             BarZone.Play => PlayClicked,
+            BarZone.Screenshot => ScreenshotClicked,
+            BarZone.Record => RecordClicked,
             BarZone.Mute => MuteClicked,
             BarZone.Minus => DelayMinusClicked,
             BarZone.Plus => DelayPlusClicked,
@@ -413,17 +492,25 @@ internal sealed class BarSurface : Control
 
     // ---------------- Tooltips ----------------
 
+    string Key(HotkeyAction a)
+    {
+        string k = hotkeyText?.Invoke(a) ?? "";
+        return k.Length == 0 || k == "Not set" ? "" : $"  ({k})";
+    }
+
     string TipFor(BarZone z) => z switch
     {
-        BarZone.Play => running ? "Stop  (Space)" : "Start  (Space)",
-        BarZone.Mute => muted ? "Unmute  (M)" : "Mute  (M)",
-        BarZone.Volume => $"Volume {volume}%  (Up / Down)",
-        BarZone.Minus => "Audio delay -10 ms",
-        BarZone.Plus => "Audio delay +10 ms",
-        BarZone.Pin => pinned ? "Always on top: On  (T)" : "Always on top: Off  (T)",
-        BarZone.Settings => "Settings  (Ctrl+,)",
-        BarZone.Info => "About  (F1)",
-        BarZone.FullScreen => fullScreen ? "Exit fullscreen  (Esc)" : "Fullscreen  (F)",
+        BarZone.Play => (running ? "Stop" : "Start") + Key(HotkeyAction.StartStop),
+        BarZone.Screenshot => "Screenshot" + Key(HotkeyAction.Screenshot),
+        BarZone.Record => (recording ? "Stop recording" : "Start recording") + Key(HotkeyAction.Record),
+        BarZone.Mute => (muted ? "Unmute" : "Mute") + Key(HotkeyAction.Mute),
+        BarZone.Volume => $"Volume {volume}%",
+        BarZone.Minus => "Audio delay -10 ms" + Key(HotkeyAction.DelayDown),
+        BarZone.Plus => "Audio delay +10 ms" + Key(HotkeyAction.DelayUp),
+        BarZone.Pin => (pinned ? "Always on top: On" : "Always on top: Off") + Key(HotkeyAction.AlwaysOnTop),
+        BarZone.Settings => "Settings" + Key(HotkeyAction.Settings),
+        BarZone.Info => "About" + Key(HotkeyAction.About),
+        BarZone.FullScreen => fullScreen ? "Exit fullscreen  (Esc)" : "Fullscreen" + Key(HotkeyAction.Fullscreen),
         _ => ""
     };
 

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace CaptureViewer;
 
 internal sealed class MainForm : Form
@@ -6,6 +8,9 @@ internal sealed class MainForm : Form
     readonly BarSurface bar = new() { Visible = false };
     readonly System.Windows.Forms.Timer pollTimer = new() { Interval = 60 };
     readonly System.Windows.Forms.Timer meterTimer = new() { Interval = 40 };
+    readonly System.Windows.Forms.Timer recTimer = new() { Interval = 250 };
+    readonly Toast toast = new();
+    readonly RecordingBadge badge = new();
 
     readonly VideoPreview video = new();
     readonly AudioPassthrough audio = new();
@@ -22,6 +27,9 @@ internal sealed class MainForm : Form
     DateTime lastClick, lastInZone, lastMove = DateTime.Now;
     Point lastMouse;
     float meterLevel;
+    Recorder? recorder;
+    bool recordingBusy, closeAfterSave, globalHotkeysRegistered;
+    DateTime lastStatsLog;
 
     BarSurface Ui => bar;
 
@@ -36,7 +44,11 @@ internal sealed class MainForm : Form
         Font = Theme.Ui(9.5f);
         Controls.Add(videoPanel);
         Controls.Add(bar);   // child of the window, drawn above the video
+        Controls.Add(toast);
+        Controls.Add(badge);
         bar.BringToFront();
+        toast.BringToFront();
+        badge.BringToFront();
 
         ApplyInitialBounds();
         TopMost = settings.AlwaysOnTop;
@@ -47,7 +59,10 @@ internal sealed class MainForm : Form
         Ui.DelayMs = Math.Clamp(settings.DelayMs, 0, 500);
         Ui.Pinned = settings.AlwaysOnTop;
 
+        Ui.HotkeyText = a => Hotkeys.Format(this.settings.GetHotkey(a));
         Ui.PlayClicked += (_, _) => TogglePreview();
+        Ui.ScreenshotClicked += async (_, _) => await TakeScreenshotAsync();
+        Ui.RecordClicked += async (_, _) => await ToggleRecordingAsync();
         Ui.MuteClicked += (_, _) => ToggleMute();
         Ui.VolumeChanged += (_, _) => SetVolume(Ui.Volume);
         Ui.DelayMinusClicked += (_, _) => SetDelay(settings.DelayMs - 10);
@@ -55,6 +70,7 @@ internal sealed class MainForm : Form
         Ui.PinClicked += (_, _) => SetAlwaysOnTop(!settings.AlwaysOnTop);
         Ui.SettingsClicked += (_, _) => OpenSettings();
         Ui.InfoClicked += (_, _) => ShowAbout(this);
+        recTimer.Tick += (_, _) => OnRecordingTick();
         Ui.FullScreenClicked += (_, _) => ToggleFullscreen();
         bar.LayoutChanged += (_, _) => FitBar();
 
@@ -82,6 +98,7 @@ internal sealed class MainForm : Form
         base.OnHandleCreated(e);
         Native.DarkTitleBar(Handle);
         Native.CaptionColor(Handle, Theme.Background);
+        if (globalHotkeysRegistered) RegisterGlobalHotkeys(); // handle was recreated
     }
 
     // ---------------- Startup / shutdown ----------------
@@ -132,6 +149,7 @@ internal sealed class MainForm : Form
         UpdateUiState();
         meterTimer.Start();
         pollTimer.Start();
+        RegisterGlobalHotkeys();
 
         if (settings.StartOnLaunch && catalog.Video.Count > 0)
         {
@@ -157,6 +175,17 @@ internal sealed class MainForm : Form
 
     void OnClosing(object? sender, FormClosingEventArgs e)
     {
+        // Never lose a recording: finish (and convert) it first, then close.
+        if (recorder != null || recordingBusy)
+        {
+            e.Cancel = true;
+            closeAfterSave = true;
+            if (recorder != null && !recordingBusy) _ = StopRecordingAsync();
+            return;
+        }
+
+        Log.Info("Closing window");
+        UnregisterGlobalHotkeys();
         settings.WindowX = normalBounds.X;
         settings.WindowY = normalBounds.Y;
         settings.WindowWidth = normalBounds.Width;
@@ -166,6 +195,7 @@ internal sealed class MainForm : Form
 
         pollTimer.Stop();
         meterTimer.Stop();
+        recTimer.Stop();
         audio.Stop();
         video.Stop();
     }
@@ -174,6 +204,7 @@ internal sealed class MainForm : Form
     {
         if (WindowState == FormWindowState.Normal && !fullscreen) normalBounds = Bounds;
         PositionBar();
+        toast.Reposition();
     }
 
     // ---------------- Preview ----------------
@@ -190,6 +221,7 @@ internal sealed class MainForm : Form
         var device = catalog.Video.FirstOrDefault(d => d.Name == videoName);
         if (device == null)
         {
+            Log.Warn("Start requested but no video capture device was found");
             lastError = null;
             UpdateUiState();
             return;
@@ -199,8 +231,12 @@ internal sealed class MainForm : Form
         {
             lastError = null;
             activeFormat = ResolveFormat(videoName!);
+            Log.Info($"Starting preview: '{videoName}', format {(activeFormat?.ToString() ?? "device default")} (setting: {settings.Format}), keep aspect {settings.KeepAspectRatio}");
             video.Start(device, activeFormat, videoPanel, settings.KeepAspectRatio);
             activeVideo = videoName;
+            Log.Info(video.Frame != null
+                ? $"Frame capture ready: {video.Frame} stride {video.Frame.Stride} ({video.Frame.Fps:0.##} fps)"
+                : "Frame capture unavailable on this device (screenshots and recording disabled)");
 
             activeAudioIn = catalog.ResolveAudioIn(settings.AudioIn);
             activeAudioOut = catalog.ResolveAudioOut(settings.AudioOut);
@@ -209,13 +245,18 @@ internal sealed class MainForm : Form
             if (input != null && output != null)
             {
                 var (captureMs, outputMs) = settings.LatencyBuffers();
+                Log.Info($"Starting audio: in '{activeAudioIn}', out '{activeAudioOut}', buffers {captureMs}/{outputMs} ms, delay {settings.DelayMs} ms");
                 audio.Start(input, output, settings.DelayMs, settings.Muted ? 0f : settings.Volume / 100f, captureMs, outputMs);
+                var af = audio.CaptureFormat;
+                if (af != null) Log.Info($"Audio running: {af.SampleRate} Hz, {af.Channels} ch, {af.BitsPerSample}-bit {(af.IsFloat ? "float" : "PCM")}");
             }
+            else Log.Warn($"Audio not started: input '{activeAudioIn ?? "none"}' or output '{activeAudioOut ?? "none"}' not found");
 
             running = true;
         }
         catch (Exception ex)
         {
+            Log.Error("Preview failed to start", ex);
             audio.Stop();
             video.Stop();
             running = false;
@@ -226,6 +267,8 @@ internal sealed class MainForm : Form
 
     void StopPreview()
     {
+        Log.Info("Stopping preview");
+        if (recorder != null) _ = StopRecordingAsync(); // detaches immediately, finishes the file in the background
         audio.Stop();
         video.Stop();
         running = false;
@@ -393,10 +436,10 @@ internal sealed class MainForm : Form
 
     // ---------------- Dialogs ----------------
 
-    void OpenSettings()
+    void OpenSettings(int page = 0)
     {
         var before = settings;
-        using var dlg = new SettingsDialog(settings.Clone(), catalog, ShowAbout);
+        using var dlg = new SettingsDialog(settings.Clone(), catalog, ShowAbout, page);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
         var next = dlg.Result;
@@ -412,10 +455,14 @@ internal sealed class MainForm : Form
 
         settings = next;
         settings.Save();
+        Log.Info("Settings saved: " + System.Text.Json.JsonSerializer.Serialize(settings));
 
         SetAlwaysOnTop(settings.AlwaysOnTop);
         SetVolume(settings.Volume);
         SetDelay(settings.DelayMs);
+        if (settings.ThemeName != before.ThemeName) ApplyTheme();
+        RegisterGlobalHotkeys();
+        badge.Visible = recorder != null && settings.ShowRecordingIndicator;
 
         if (running && restart)
         {
@@ -427,29 +474,318 @@ internal sealed class MainForm : Form
 
     void ShowAbout(IWin32Window owner)
     {
-        var session = new List<InfoRow>
-        {
-            new("Status", running ? "Live" : lastError != null ? "Error: " + lastError : "Stopped"),
-            new("Video device", (running ? activeVideo : settings.VideoDevice) ?? "None"),
-            new("Capture format", running
-                ? activeFormat?.ToString() ?? "Device default"
-                : settings.Format == AppSettings.FormatAuto ? "Auto (best for this display)" : settings.Format ?? "Auto"),
-            new("Audio input", (running ? activeAudioIn : settings.AudioIn) ?? "None"),
-            new("Audio output", (running ? activeAudioOut : settings.AudioOut) ?? "None"),
-            new("Audio latency", settings.LatencyShortName),
-            new("Audio sync", $"{settings.DelayMs} ms"),
-            new("Settings file", AppSettings.FilePath, Path.GetDirectoryName(AppSettings.FilePath))
-        };
-
-        var screen = Screen.FromControl(this);
-        var display = new List<InfoRow>
-        {
-            new("Display", $"{screen.Bounds.Width}×{screen.Bounds.Height}  at {DeviceDpi * 100 / 96}% scale"),
-            new("Window", $"{ClientSize.Width}×{ClientSize.Height}{(fullscreen ? "  (fullscreen)" : "")}{(TopMost ? "  (always on top)" : "")}")
-        };
-
-        using var dlg = new AboutDialog(session, display);
+        using var dlg = new AboutDialog();
         dlg.ShowDialog(owner);
+    }
+
+    void ApplyTheme()
+    {
+        Theme.Apply(ThemePalette.Find(settings.ThemeName));
+        Log.Info($"Theme changed to {Theme.Current.Name}");
+        BackColor = Theme.Background;
+        videoPanel.BackColor = Theme.Background;
+        bar.BackColor = Theme.Bar;
+        Native.DarkTitleBar(Handle);
+        Native.CaptionColor(Handle, Theme.Background);
+        videoPanel.Invalidate();
+        bar.Invalidate();
+        toast.Invalidate();
+    }
+
+    // ---------------- Screenshots ----------------
+
+    async Task TakeScreenshotAsync()
+    {
+        if (!running)
+        {
+            toast.Show(Glyphs.Camera, "Nothing to capture", "Start the preview first.", Theme.Warning);
+            return;
+        }
+        if (video.Frame is not FrameFormat format)
+        {
+            toast.Show(Glyphs.Camera, "Screenshots unavailable", "This capture device does not allow frame capture.", Theme.Warning);
+            return;
+        }
+
+        var data = await video.GrabFrameAsync();
+        if (data == null)
+        {
+            Log.Warn("Screenshot: no frame received within the timeout");
+            toast.Show(Glyphs.Camera, "No frame received", "Check that the capture card has a signal.", Theme.Warning);
+            return;
+        }
+
+        string folder = settings.ScreenshotFolder, fileFormat = settings.ScreenshotFormat;
+        bool clipboard = settings.ScreenshotToClipboard;
+        try
+        {
+            using var bmp = await Task.Run(() => FrameTools.ToBitmap(data, format));
+            if (clipboard) Clipboard.SetImage(bmp);
+            string path = await Task.Run(() => FrameTools.SaveImage(bmp, folder, fileFormat));
+            Log.Info($"Screenshot saved: {path} ({format.Width}x{format.Height} {format.PixelFormat}){(clipboard ? ", copied to clipboard" : "")}");
+            toast.Show(Glyphs.Camera, "Screenshot saved" + (clipboard ? " and copied" : ""),
+                Path.GetFileName(path) + "  -  click to show", Theme.Accent, () => ShowInExplorer(path));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Screenshot failed", ex);
+            toast.Show(Glyphs.Camera, "Screenshot failed", Short(ex.Message) + "  -  click for logs", Theme.Warning, OpenLogFolder, 6000);
+        }
+    }
+
+    static void ShowInExplorer(string path)
+    {
+        try { Process.Start("explorer.exe", $"/select,\"{path}\""); } catch { }
+    }
+
+    // ---------------- Recording ----------------
+
+    async Task ToggleRecordingAsync()
+    {
+        if (recordingBusy) return;
+        if (recorder != null) await StopRecordingAsync();
+        else await StartRecordingAsync();
+    }
+
+    async Task StartRecordingAsync()
+    {
+        if (!running)
+        {
+            toast.Show(Glyphs.Record, "Nothing to record", "Start the preview first.", Theme.Warning);
+            return;
+        }
+        if (video.Frame == null)
+        {
+            toast.Show(Glyphs.Record, "Recording unavailable", "This capture device does not allow frame capture.", Theme.Warning);
+            return;
+        }
+        var ffmpeg = FfmpegLocator.Find(settings.FfmpegPath);
+        if (ffmpeg == null)
+        {
+            toast.Show(Glyphs.Download, "FFmpeg is needed for recording", "Click here to download it in Settings > Recording.",
+                Theme.Warning, () => OpenSettings(3), 7000);
+            return;
+        }
+
+        recordingBusy = true;
+        Log.Info($"Record requested: folder {settings.RecordingFolder}, container {settings.RecordingContainer}, encoder {settings.RecordingEncoder}, " +
+                 $"height {(settings.RecordingHeight == 0 ? "source" : settings.RecordingHeight.ToString())}, {settings.RecordingFps} fps, quality {settings.RecordingQuality}");
+        try
+        {
+            if (LowDiskSpace(settings.RecordingFolder))
+                toast.Show(Glyphs.Record, "Low disk space", "Less than 5 GB free where recordings are saved.", Theme.Warning, null, 4000);
+
+            var (codec, encoderName, error) = await Recorder.ResolveEncoderAsync(ffmpeg, settings.RecordingEncoder);
+            if (error != null)
+            {
+                Log.Error("Can't record: " + error);
+                toast.Show(Glyphs.Record, "Can't record", error, Theme.Warning, () => OpenSettings(3), 7000);
+                return;
+            }
+            if (!running || video.Frame is not FrameFormat frame) return; // preview stopped meanwhile
+
+            var options = new RecordingOptions
+            {
+                FfmpegPath = ffmpeg,
+                Folder = settings.RecordingFolder,
+                Container = settings.RecordingContainer,
+                Codec = codec,
+                TargetHeight = settings.RecordingHeight,
+                Fps = settings.RecordingFps,
+                Quality = settings.RecordingQuality,
+                AudioDelayMs = settings.DelayMs
+            };
+
+            var rec = new Recorder(options, frame, audio.CaptureFormat);
+            recorder = rec;
+            video.FrameSink = rec.PushFrame;
+            audio.SamplesCaptured += rec.PushAudio;
+
+            Ui.Recording = true;
+            badge.Elapsed = TimeSpan.Zero;
+            badge.Visible = settings.ShowRecordingIndicator;
+            badge.BringToFront();
+            recTimer.Start();
+
+            string size = options.TargetHeight > 0 ? options.TargetHeight + "p" : frame.Height + "p";
+            toast.Show(Glyphs.Record, "Recording started", $"{size}{options.Fps}  -  {encoderName}" + (rec.HasAudio ? "" : "  -  no audio"),
+                Theme.Live, null, 2500);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Couldn't start recording", ex);
+            DetachRecorder();
+            toast.Show(Glyphs.Record, "Couldn't start recording", Short(ex.Message) + "  -  click for logs", Theme.Warning, OpenLogFolder, 8000);
+        }
+        finally
+        {
+            recordingBusy = false;
+            if (closeAfterSave)
+            {
+                if (recorder != null) _ = StopRecordingAsync();
+                else BeginInvoke(new Action(Close));
+            }
+        }
+    }
+
+    /// <summary>Disconnects the recorder from the capture streams and resets the UI.</summary>
+    Recorder? DetachRecorder()
+    {
+        var rec = recorder;
+        recorder = null;
+        video.FrameSink = null;
+        if (rec != null) audio.SamplesCaptured -= rec.PushAudio;
+        recTimer.Stop();
+        Ui.Recording = false;
+        badge.Visible = false;
+        return rec;
+    }
+
+    async Task StopRecordingAsync()
+    {
+        var rec = DetachRecorder();
+        if (rec == null) return;
+        recordingBusy = true;
+        try
+        {
+            toast.Show(Glyphs.Save, "Saving recording...", "Finishing the file", Theme.Accent, null, 120000);
+            var result = await rec.StopAsync();
+            string? final = result.Path;
+
+            if (result.Success && final != null && settings.RecordingContainer == RecordingContainer.MkvThenMp4)
+            {
+                toast.Show(Glyphs.Save, "Converting to MP4...", Path.GetFileName(final), Theme.Accent, null, 600000);
+                var ffmpeg = FfmpegLocator.Find(settings.FfmpegPath);
+                var mp4 = ffmpeg == null ? null : await Recorder.RemuxToMp4Async(ffmpeg, final, rec.Codec == "hevc_nvenc");
+                if (mp4 != null) final = mp4;
+            }
+
+            if (result.Success && final != null)
+            {
+                string saved = final;
+                Log.Info($"Recording saved: {saved}");
+                toast.Show(Glyphs.Record, "Recording saved", $"{Path.GetFileName(saved)}  -  {FormatTime(result.Duration)}  -  click to show",
+                    Theme.Meter, () => ShowInExplorer(saved), 7000);
+            }
+            else
+            {
+                string? ffLog = rec.FfmpegLogPath;
+                toast.Show(Glyphs.Record, "Recording failed", Short(result.Error ?? "Unknown error") + "  -  click for the log",
+                    Theme.Warning, () => { if (ffLog != null && File.Exists(ffLog)) ShowInExplorer(ffLog); else OpenLogFolder(); }, 12000);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Stopping the recording failed", ex);
+            toast.Show(Glyphs.Record, "Recording failed", Short(ex.Message) + "  -  click for logs", Theme.Warning, OpenLogFolder, 12000);
+        }
+        finally
+        {
+            recordingBusy = false;
+            if (closeAfterSave) BeginInvoke(new Action(Close));
+        }
+    }
+
+    void OnRecordingTick()
+    {
+        var rec = recorder;
+        if (rec == null) return;
+        Ui.RecordingTime = rec.Elapsed;
+        badge.Elapsed = rec.Elapsed;
+
+        if ((DateTime.Now - lastStatsLog).TotalSeconds >= 10)
+        {
+            lastStatsLog = DateTime.Now;
+            Log.Info($"Recording {rec.Elapsed:hh\\:mm\\:ss}: frames {rec.FramesWritten}, repeated {rec.DuplicatedFrames}, dropped {rec.DroppedFrames}, audio {rec.AudioSeconds:0.0} s");
+        }
+
+        if (rec.Failure != null)
+        {
+            Log.Error("Recording failure detected: " + rec.Failure);
+            _ = StopRecordingAsync();
+        }
+    }
+
+    static string Short(string text)
+    {
+        text = text.Replace("\r", " ").Replace("\n", " ").Trim();
+        return text.Length > 110 ? text[..110] + "..." : text;
+    }
+
+    static void OpenLogFolder()
+    {
+        try { Process.Start(new ProcessStartInfo(Log.Folder) { UseShellExecute = true }); } catch { }
+    }
+
+    static string FormatTime(TimeSpan t) => $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
+
+    static bool LowDiskSpace(string folder)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(folder));
+            return root != null && new DriveInfo(root).AvailableFreeSpace < 5L * 1024 * 1024 * 1024;
+        }
+        catch { return false; }
+    }
+
+    // ---------------- Hotkeys ----------------
+
+    void Execute(HotkeyAction action)
+    {
+        Log.Debug($"Action: {action}");
+        switch (action)
+        {
+            case HotkeyAction.StartStop: TogglePreview(); break;
+            case HotkeyAction.Fullscreen: ToggleFullscreen(); break;
+            case HotkeyAction.Mute: ToggleMute(); break;
+            case HotkeyAction.VolumeUp: SetVolume(settings.Volume + 5); break;
+            case HotkeyAction.VolumeDown: SetVolume(settings.Volume - 5); break;
+            case HotkeyAction.DelayDown: SetDelay(settings.DelayMs - 10); break;
+            case HotkeyAction.DelayUp: SetDelay(settings.DelayMs + 10); break;
+            case HotkeyAction.AlwaysOnTop: SetAlwaysOnTop(!settings.AlwaysOnTop); break;
+            case HotkeyAction.Screenshot:
+            case HotkeyAction.GlobalScreenshot: _ = TakeScreenshotAsync(); break;
+            case HotkeyAction.Record:
+            case HotkeyAction.GlobalRecord: _ = ToggleRecordingAsync(); break;
+            case HotkeyAction.Settings: OpenSettings(); break;
+            case HotkeyAction.About: ShowAbout(this); break;
+        }
+    }
+
+    void RegisterGlobalHotkeys()
+    {
+        UnregisterGlobalHotkeys();
+        if (!settings.GlobalHotkeys || !IsHandleCreated) return;
+
+        var failed = new List<string>();
+        foreach (var def in Hotkeys.Definitions.Where(d => d.Global))
+        {
+            var keys = settings.GetHotkey(def.Action);
+            bool ok = Hotkeys.RegisterGlobal(Handle, def.Action, keys);
+            Log.Info($"Global hotkey {def.Action} = {Hotkeys.Format(keys)}: {(ok ? "registered" : "FAILED (in use by another app)")}");
+            if (!ok) failed.Add(Hotkeys.Format(keys));
+        }
+        globalHotkeysRegistered = true;
+        if (failed.Count > 0)
+            toast.Show(Glyphs.Keyboard, "Global hotkey unavailable", string.Join(", ", failed) + " is already used by another app.", Theme.Warning, null, 6000);
+    }
+
+    void UnregisterGlobalHotkeys()
+    {
+        if (!IsHandleCreated) return;
+        foreach (var def in Hotkeys.Definitions.Where(d => d.Global)) Hotkeys.UnregisterGlobal(Handle, def.Action);
+        globalHotkeysRegistered = false;
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == Hotkeys.WM_HOTKEY && Hotkeys.ActionFromId((int)m.WParam) is HotkeyAction action)
+        {
+            Execute(action);
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     // ---------------- Input ----------------
@@ -468,18 +804,15 @@ internal sealed class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        switch (keyData)
+        if (keyData == Keys.Escape && fullscreen) { ToggleFullscreen(); return true; }
+        if (keyData != Keys.None)
         {
-            case Keys.Space: TogglePreview(); return true;
-            case Keys.F11:
-            case Keys.F: ToggleFullscreen(); return true;
-            case Keys.Escape when fullscreen: ToggleFullscreen(); return true;
-            case Keys.M: ToggleMute(); return true;
-            case Keys.T: SetAlwaysOnTop(!settings.AlwaysOnTop); return true;
-            case Keys.Up: SetVolume(settings.Volume + 5); return true;
-            case Keys.Down: SetVolume(settings.Volume - 5); return true;
-            case Keys.F1: ShowAbout(this); return true;
-            case Keys.Control | Keys.Oemcomma: OpenSettings(); return true;
+            foreach (var def in Hotkeys.Definitions)
+            {
+                if (def.Global || settings.GetHotkey(def.Action) != keyData) continue;
+                Execute(def.Action);
+                return true;
+            }
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }
