@@ -6,7 +6,7 @@ namespace CaptureViewer;
 /// <summary>About window: logo, name, version, developer and links.</summary>
 internal sealed class AboutDialog : Form
 {
-    public AboutDialog()
+    public AboutDialog(Action<IWin32Window>? checkUpdates = null, string? availableVersion = null)
     {
         Text = "About " + AppInfo.Name;
         Icon = AppInfo.LoadIcon();
@@ -19,8 +19,18 @@ internal sealed class AboutDialog : Form
         Font = Theme.Ui(9.5f);
         KeyPreview = true;
 
-        int width = Theme.S(460);
         int pad = Theme.S(28);
+        int gap = Theme.S(8);
+
+        // Buttons first, so the window is always wide enough for all of them
+        var close = new IconButton(Glyphs.Check, "Close") { Accent = availableVersion == null };
+        var github = new IconButton(Glyphs.Link, "View on GitHub");
+        IconButton? update = checkUpdates == null ? null
+            : availableVersion != null
+                ? new IconButton(Glyphs.Download, "Update to " + availableVersion) { Accent = true }
+                : new IconButton(Glyphs.Refresh, "Check for updates");
+        int buttonsW = close.Width + gap + github.Width + (update != null ? Theme.S(24) + update.Width : 0);
+        int width = Math.Max(Theme.S(460), buttonsW + pad * 2);
 
         var header = new AboutHeader { Location = Point.Empty, Size = new Size(width, Theme.S(244)) };
         Controls.Add(header);
@@ -31,14 +41,18 @@ internal sealed class AboutDialog : Form
         y = AddRow("Project", AppInfo.RepositoryUrl.Replace("https://", ""), AppInfo.RepositoryUrl, y, width, pad);
 
         y += Theme.S(16);
-        var close = new IconButton(Glyphs.Check, "Close") { Accent = true };
-        var github = new IconButton(Glyphs.Link, "View on GitHub");
         close.Location = new Point(width - pad - close.Width, y);
-        github.Location = new Point(close.Left - Theme.S(8) - github.Width, y);
+        github.Location = new Point(close.Left - gap - github.Width, y);
         close.Click += (_, _) => Close();
         github.Click += (_, _) => Open(AppInfo.RepositoryUrl);
         Controls.Add(close);
         Controls.Add(github);
+        if (update != null)
+        {
+            update.Location = new Point(pad - Theme.S(3), y);
+            update.Click += (_, _) => checkUpdates!(this);
+            Controls.Add(update);
+        }
 
         ClientSize = new Size(width, y + close.Height + Theme.S(22));
     }

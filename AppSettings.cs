@@ -31,6 +31,10 @@ public sealed class AppSettings
     public bool ShowSplash { get; set; } = true;
     public bool StartOnLaunch { get; set; } = true;
 
+    // Updates
+    public bool CheckForUpdates { get; set; } = true;
+    public string? SkippedVersion { get; set; }
+
     // Appearance
     public string ThemeName { get; set; } = "Midnight";
 

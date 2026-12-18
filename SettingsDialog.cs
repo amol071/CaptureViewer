@@ -43,7 +43,8 @@ internal sealed class SettingsDialog : Form
     readonly ThemePreview themePreview = new();
     readonly Label themeName = new();
     // Startup
-    readonly ToggleSwitch swSplash = new(), swAutoStart = new();
+    readonly ToggleSwitch swSplash = new(), swAutoStart = new(), swUpdates = new();
+    readonly Action<IWin32Window>? checkUpdates;
 
     static readonly int[] ResolutionHeights = { 0, 720, 1080, 1440, 2160 };
 
@@ -51,9 +52,11 @@ internal sealed class SettingsDialog : Form
 
     public AppSettings Result => working;
 
-    public SettingsDialog(AppSettings working, DeviceCatalog catalog, Action<IWin32Window> showAbout, int initialPage = 0)
+    public SettingsDialog(AppSettings working, DeviceCatalog catalog, Action<IWin32Window> showAbout, int initialPage = 0,
+        Action<IWin32Window>? checkUpdates = null)
     {
         this.working = working;
+        this.checkUpdates = checkUpdates;
         this.catalog = catalog;
         this.showAbout = showAbout;
 
@@ -326,13 +329,17 @@ internal sealed class SettingsDialog : Form
         b.Title("Startup", "What happens when the app opens.");
         b.Row("Show splash screen", "Show the logo screen while devices load.", swSplash);
         b.Row("Start preview automatically", "Begin showing the capture card as soon as the app opens.", swAutoStart);
+        b.Row("Check for updates", "Look for a new version each time the app opens.", swUpdates);
 
         var folder = new IconButton(Glyphs.Folder, "Open settings folder");
         folder.Click += (_, _) => OpenFolder(Path.GetDirectoryName(AppSettings.FilePath)!);
         var logs = new IconButton(Glyphs.Folder, "Open log folder");
         logs.Click += (_, _) => OpenFolder(Log.Folder);
+        var update = new IconButton(Glyphs.Refresh, "Check for updates now");
+        update.Click += (_, _) => checkUpdates?.Invoke(this);
         b.Gap(Theme.S(8));
-        b.Buttons(folder, logs);
+        if (checkUpdates != null) b.Buttons(folder, logs, update);
+        else b.Buttons(folder, logs);
         b.Note("Logs are kept for 14 days in " + Log.Folder);
         return page;
     }
@@ -514,6 +521,7 @@ internal sealed class SettingsDialog : Form
 
             swSplash.Checked = working.ShowSplash;
             swAutoStart.Checked = working.StartOnLaunch;
+            swUpdates.Checked = working.CheckForUpdates;
         }
         finally { loading = false; }
         SelectTheme(working.ThemeName);
@@ -583,6 +591,7 @@ internal sealed class SettingsDialog : Form
 
         working.ShowSplash = swSplash.Checked;
         working.StartOnLaunch = swAutoStart.Checked;
+        working.CheckForUpdates = swUpdates.Checked;
     }
 
     static void Fill(ComboBox cbo, IEnumerable<string> items, string? preferred)

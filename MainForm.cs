@@ -29,6 +29,9 @@ internal sealed class MainForm : Form
     float meterLevel;
     Recorder? recorder;
     bool recordingBusy, closeAfterSave, globalHotkeysRegistered;
+    bool updateCheckRunning;
+    string? pendingInstaller;
+    UpdateInfo? availableUpdate;
     DateTime lastStatsLog;
 
     BarSurface Ui => bar;
@@ -91,6 +94,17 @@ internal sealed class MainForm : Form
         Resize += (_, _) => OnBoundsChanged();
         DpiChanged += (_, _) => Ui.UiScale = DeviceDpi / 96f;
         FormClosing += OnClosing;
+        FormClosed += (_, _) =>
+        {
+            if (pendingInstaller == null) return;
+            try { Updater.RunInstaller(pendingInstaller); }
+            catch (Exception ex)
+            {
+                Log.Error("Could not start the installer", ex);
+                MessageBox.Show("The update was downloaded but could not be started:\n\n" + ex.Message +
+                    "\n\nYou can run it yourself from:\n" + pendingInstaller, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -171,6 +185,109 @@ internal sealed class MainForm : Form
             await s.FinishAsync(1600);
         }
         Activate();
+
+        if (settings.CheckForUpdates)
+        {
+            await Task.Delay(2500);
+            if (!IsDisposed) await CheckForUpdatesAsync(this, manual: false);
+        }
+    }
+
+    // ---------------- Updates ----------------
+
+    /// <summary>
+    /// Asks the website for a newer version. Automatic checks never interrupt: a normal update only shows a
+    /// short in-app notice and a dot on the About button. Only a release marked critical opens the update
+    /// window by itself. Manual checks always report the result.
+    /// </summary>
+    async Task CheckForUpdatesAsync(IWin32Window owner, bool manual)
+    {
+        if (updateCheckRunning) return;
+        updateCheckRunning = true;
+        UpdateInfo? info;
+        try
+        {
+            info = await Updater.CheckAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Update check failed", ex);
+            if (manual)
+                Modal(() => MessageBox.Show(owner, "Could not check for updates. Check your internet connection and try again.\n\n" + ex.Message,
+                    AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning));
+            return;
+        }
+        finally
+        {
+            updateCheckRunning = false;
+        }
+
+        if (IsDisposed) return;
+        availableUpdate = info;
+        Ui.UpdateDot = info != null && (manual || info.Critical || settings.SkippedVersion != info.Version.ToString());
+
+        if (info == null)
+        {
+            if (manual)
+                Modal(() => MessageBox.Show(owner, $"You have the latest version ({AppInfo.Version}).", AppInfo.Name,
+                    MessageBoxButtons.OK, MessageBoxIcon.Information));
+            return;
+        }
+
+        if (manual) { ShowUpdate(owner, info); return; }
+
+        if (!info.Critical && settings.SkippedVersion == info.Version.ToString())
+        {
+            Log.Info($"Update {info.Version} available but skipped by the user");
+            return;
+        }
+
+        // Critical: open the update window, unless a recording is running or another window (Settings, About) is open
+        if (info.Critical && recorder == null && !recordingBusy && OwnedForms.Length == 0)
+        {
+            ShowUpdate(this, info);
+            return;
+        }
+
+        toast.Show(Glyphs.Download,
+            (info.Critical ? "Important update: version " : "Update available: version ") + info.Version,
+            "Click here or on About to see what's new.", Theme.Accent, () => ShowUpdate(this, info), 8000);
+    }
+
+    void ShowUpdate(IWin32Window owner, UpdateInfo info)
+    {
+        if (OwnedForms.Any(f => f is UpdateDialog)) return;
+        if (fullscreen && owner == this) ToggleFullscreen();
+
+        Log.Info($"Showing update popup for {info.Version}");
+        using var dlg = new UpdateDialog(info);
+        Modal(() => dlg.ShowDialog(owner));
+        Log.Info("Update popup closed: " + (dlg.Skipped ? "skip this version" : dlg.InstallerPath != null ? "install" : "later"));
+
+        if (dlg.Skipped)
+        {
+            settings.SkippedVersion = info.Version.ToString();
+            settings.Save();
+            Ui.UpdateDot = false;
+            return;
+        }
+        if (dlg.InstallerPath == null) return;
+
+        if (recorder != null || recordingBusy)
+        {
+            Modal(() => MessageBox.Show(owner, "Stop the recording first. The update will be installed when you check again.",
+                AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information));
+            return;
+        }
+
+        // Close every open window (Settings, About), then the app; the installer starts once the app has closed.
+        pendingInstaller = dlg.InstallerPath;
+        Log.Info($"Closing to install update {info.Version}");
+        BeginInvoke(() =>
+        {
+            foreach (var f in Application.OpenForms.Cast<Form>().Where(f => f != this).ToList()) f.Close();
+            BeginInvoke(Close);
+        });
     }
 
     void OnClosing(object? sender, FormClosingEventArgs e)
@@ -321,6 +438,8 @@ internal sealed class MainForm : Form
     void ToggleMute()
     {
         settings.Muted = !settings.Muted;
+        // Unmuting at 0 % would still be silent: bring the level back to something audible
+        if (!settings.Muted && settings.Volume == 0) { settings.Volume = 50; Ui.Volume = 50; }
         Ui.Muted = settings.Muted;
         ApplyVolume();
     }
@@ -436,11 +555,26 @@ internal sealed class MainForm : Form
 
     // ---------------- Dialogs ----------------
 
+    /// <summary>
+    /// Runs a modal window (dialog or message box). "Always on top" is paused while it is open: otherwise the
+    /// main window can cover the dialog, and since a modal dialog disables the main window the app looks frozen.
+    /// </summary>
+    T Modal<T>(Func<T> show)
+    {
+        bool paused = TopMost;
+        if (paused) TopMost = false;
+        try { return show(); }
+        finally { if (paused && !IsDisposed) TopMost = settings.AlwaysOnTop; }
+    }
+
+    void Modal(Action show) => Modal(() => { show(); return 0; });
+
     void OpenSettings(int page = 0)
     {
         var before = settings;
-        using var dlg = new SettingsDialog(settings.Clone(), catalog, ShowAbout, page);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        using var dlg = new SettingsDialog(settings.Clone(), catalog, ShowAbout, page,
+            o => _ = CheckForUpdatesAsync(o, manual: true));
+        if (Modal(() => dlg.ShowDialog(this)) != DialogResult.OK) return;
 
         var next = dlg.Result;
         // Keep window/runtime fields that the dialog does not edit
@@ -448,6 +582,7 @@ internal sealed class MainForm : Form
         next.WindowX = before.WindowX; next.WindowY = before.WindowY;
         next.WindowWidth = before.WindowWidth; next.WindowHeight = before.WindowHeight;
         next.WasMaximized = before.WasMaximized;
+        next.SkippedVersion = before.SkippedVersion;
 
         bool restart = next.VideoDevice != before.VideoDevice || next.Format != before.Format ||
                        next.AudioIn != before.AudioIn || next.AudioOut != before.AudioOut ||
@@ -458,7 +593,9 @@ internal sealed class MainForm : Form
         Log.Info("Settings saved: " + System.Text.Json.JsonSerializer.Serialize(settings));
 
         SetAlwaysOnTop(settings.AlwaysOnTop);
-        SetVolume(settings.Volume);
+        Ui.Volume = settings.Volume;   // not SetVolume: that would unmute
+        Ui.Muted = settings.Muted;
+        ApplyVolume();
         SetDelay(settings.DelayMs);
         if (settings.ThemeName != before.ThemeName) ApplyTheme();
         RegisterGlobalHotkeys();
@@ -474,8 +611,12 @@ internal sealed class MainForm : Form
 
     void ShowAbout(IWin32Window owner)
     {
-        using var dlg = new AboutDialog();
-        dlg.ShowDialog(owner);
+        using var dlg = new AboutDialog(o =>
+        {
+            if (availableUpdate != null) ShowUpdate(o, availableUpdate);
+            else _ = CheckForUpdatesAsync(o, manual: true);
+        }, availableUpdate?.Version.ToString());
+        Modal(() => dlg.ShowDialog(owner));
     }
 
     void ApplyTheme()

@@ -12,8 +12,12 @@ internal static class Program
         Application.ThreadException += (_, e) =>
         {
             Log.Error("Unhandled UI exception", e.Exception);
+            // An "always on top" window would cover this message and make the app look frozen
+            var pinned = Application.OpenForms.Cast<Form>().Where(f => f.TopMost).ToList();
+            foreach (var f in pinned) f.TopMost = false;
             MessageBox.Show("Something went wrong:\n\n" + e.Exception.Message + "\n\nDetails were written to the log folder:\n" + Log.Folder,
                 AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            foreach (var f in pinned) if (!f.IsDisposed) f.TopMost = true;
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {

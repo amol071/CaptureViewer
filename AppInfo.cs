@@ -11,6 +11,11 @@ internal static class AppInfo
     public const string GitHubProfile = "https://github.com/amol071";
     public const string RepositoryUrl = "https://github.com/amol071/CaptureViewer";
 
+    // Updates: the app asks this URL for the newest release and offers to install it.
+    // Publish a GitHub release tagged "v1.3.0" (etc.) with the Setup .exe attached.
+    public const string UpdateApiUrl = "https://api.github.com/repos/amol071/CaptureViewer/releases/latest";
+    public const string DownloadPageUrl = RepositoryUrl + "/releases/latest";
+
     static readonly Assembly Asm = typeof(AppInfo).Assembly;
 
     public static string Version

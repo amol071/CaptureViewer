@@ -67,6 +67,10 @@ internal sealed class BarSurface : Control
     public bool Running { get => running; set { running = value; Invalidate(); } }
     public bool Muted { get => muted; set { muted = value; Invalidate(); } }
     public bool Pinned { get => pinned; set { pinned = value; Invalidate(); } }
+
+    /// <summary>Shows a small accent dot on the About button when a new version is available.</summary>
+    public bool UpdateDot { get => updateDot; set { updateDot = value; Invalidate(); } }
+    bool updateDot;
     public bool FullScreen { get => fullScreen; set { fullScreen = value; Invalidate(); } }
     public int DelayMs { get => delayMs; set { delayMs = value; Invalidate(); } }
 
@@ -291,6 +295,14 @@ internal sealed class BarSurface : Control
         IconButton(g, BarZone.Pin, Glyphs.Pin, pinned, iconFont);
         IconButton(g, BarZone.Settings, Glyphs.Settings, false, iconFont);
         IconButton(g, BarZone.Info, Glyphs.Info, false, iconFont);
+        if (updateDot)
+        {
+            var ir = zones[BarZone.Info];
+            int d = Math.Max(6, ir.Width / 4);
+            var udot = new Rectangle(ir.Right - d - ir.Width / 10, ir.Top + ir.Height / 10, d, d);
+            using (var ring = new SolidBrush(Theme.Bar)) g.FillEllipse(ring, Rectangle.Inflate(udot, 2, 2));
+            FillCircle(g, udot, Theme.Accent);
+        }
         IconButton(g, BarZone.FullScreen, fullScreen ? Glyphs.BackToWindow : Glyphs.FullScreen, false, iconFont);
     }
 
@@ -332,9 +344,10 @@ internal sealed class BarSurface : Control
         var track = new Rectangle(r.X + P(6), r.Y + r.Height / 2 - P(2), r.Width - P(12), P(4));
         FillRound(g, track, Theme.Hover, track.Height / 2f);
 
-        float fill = track.Width * volume / 100f;
+        // Muted shows as 0 %; the real level is kept and comes back on unmute
+        float fill = track.Width * (muted ? 0 : volume) / 100f;
         if (fill > 0)
-            FillRound(g, new RectangleF(track.X, track.Y, fill, track.Height), muted ? Theme.TextDim : Theme.Accent, track.Height / 2f);
+            FillRound(g, new RectangleF(track.X, track.Y, fill, track.Height), Theme.Accent, track.Height / 2f);
 
         if (level > 0.002f)
         {
@@ -509,7 +522,7 @@ internal sealed class BarSurface : Control
         BarZone.Plus => "Audio delay +10 ms" + Key(HotkeyAction.DelayUp),
         BarZone.Pin => (pinned ? "Always on top: On" : "Always on top: Off") + Key(HotkeyAction.AlwaysOnTop),
         BarZone.Settings => "Settings" + Key(HotkeyAction.Settings),
-        BarZone.Info => "About" + Key(HotkeyAction.About),
+        BarZone.Info => (updateDot ? "Update available - About" : "About") + Key(HotkeyAction.About),
         BarZone.FullScreen => fullScreen ? "Exit fullscreen  (Esc)" : "Fullscreen" + Key(HotkeyAction.Fullscreen),
         _ => ""
     };

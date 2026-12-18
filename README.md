@@ -59,6 +59,18 @@ Publish (self-contained, FFmpeg included):
 
 Installer: publish first, then compile `installer.iss` with Inno Setup.
 
+## Updates
+The app checks GitHub Releases each time it opens (turn it off in Settings > Startup). When a newer version
+exists it shows a popup with the release notes and can download and install it in one click; the app closes,
+updates and reopens. Users can also pick "Later", "Skip this version", or check by hand from About or
+Settings > Startup.
+
+To publish an update:
+1. Raise `<Version>` in `CaptureViewer.csproj` and `AppVersion` in `installer.iss` (for example 1.3.0).
+2. `dotnet publish -c Release`, then compile `installer.iss` with Inno Setup.
+3. On GitHub, create a release with the tag `v1.3.0`, write the notes (shown in the popup) and attach
+   `installer\CaptureViewer-Setup-1.3.0.exe`.
+
 ## Tips
 - Close Streamlabs/OBS first; a capture card can only be used by one app at a time.
 - Turn off "Listen to this device" on the capture card's audio input in Windows Sound settings, or you will hear the audio twice.
